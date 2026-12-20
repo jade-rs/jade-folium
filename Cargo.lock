@@ -1448,6 +1448,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "folium-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "folium",
+ "serde_json",
+ "tempfile",
+ "tenkei",
+]
+
+[[package]]
 name = "folium-compare"
 version = "0.1.0"
 dependencies = [
