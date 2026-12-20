@@ -93,6 +93,29 @@ PDF の文字層と 144 dpi の描画を比較します。文字を抽出でき�
 
 再開用に 1 件のバッチを `~/Library/Application Support/Folium/pending.json` に保存します。入力と出力先の絶対パス、処理種別、処理結果を含む所有者専用の平文ファイルです。PDF 本文やエラーの詳細は含みません。処理完了か「再開データを破棄」で削除します。出力済みのファイルは残ります。出力直後、進捗の記録前に強制終了した場合は再開時に同名出力を上書きせず失敗として記録します。
 
+## ページ編集
+
+「ページ編集」でサムネイルを選び、「前へ」「後ろへ」「複製」「削除」で出力順を変更します。左下が出力順、右下が原本のページ番号です。⌘Z で取り消し、⇧⌘Z でやり直せます。取り消した後に別の操作をすると、やり直し履歴は消えます。「別名で保存」は原本を上書きしません。
+
+「戻る」で閲覧画面に戻っても同じ文書の編集履歴は残ります。アプリを閉じるか別の文書を開く前に保存してください。**編集には原本を使うため、閲覧画面で選択した墨消しや翻訳は反映されません。** 墨消し後の文書を並べ替える場合は、検査済みの PDF を開いてから編集します。しおり、フォーム、電子署名の保持は保証しません。
+
+## CLI と法人向け管理
+
+```sh
+cargo build --locked -p folium-cli
+target/debug/folium inspect target/sample.pdf target/revision.pdf
+target/debug/folium compare target/sample.pdf target/revision.pdf
+target/debug/folium compare-ocr target/sample.pdf target/revision.pdf
+mkdir -p target/out
+target/debug/folium ocr target/out target/sample.pdf
+target/debug/folium en target/out target/sample.pdf
+target/debug/folium license status
+```
+
+`inspect`、`ocr`、`en`、`ja` は GUI の一括処理と同じ関数で処理します。結果は入力順に 1 ファイル 1 行の JSON です。CLI は再開データを保存しません。`compare` は差分ごとに変更前後のページ番号と増減した行数を出力します。差分がなければ出力は空です。`compare-ocr` は文字層のないページを OCR し、認識エラー時は処理を終了します。終了コードは成功が 0、個別ファイルの失敗が 1、引数不正や処理全体の失敗が 2 です。
+
+`folium license activate 発行済み.json` で登録・更新、`folium license status` で確認、`folium license remove` で端末の登録を削除します。既存の PDF 機能はライセンスの状態に関係なく利用できます。[ライセンスの仕様](crates/folium-license/README.md) と [社内配布パッケージの作成・検証](docs/distribution.md) を参照してください。
+
 ## 対応範囲
 
 - Ruri が同じ行の項目名を日付、金額、法人名、人名に分類します。該当する形式の値と根拠行が原文に存在する場合に候補を表示します。表の復元や文章中の任意の値の抽出には未対応です。
@@ -126,6 +149,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- |
 | [folium](crates/folium/src/lib.rs) | `Book` がページ単位の処理結果を保持し、一括処理と保存を担当 |
 | [folium-pdf](crates/folium-pdf/src/lib.rs) | `Document::open`、`page_image`、`thumbnails`、`Review`、墨消し用の `save_masks`、検査結果付きの `save_with_report`、再検査用の `inspect_masks`、`translated_pdf` |
+| [folium-edit](crates/folium-edit/src/lib.rs) | `Editor` で原本のページ順を編集し、履歴を移動して別名で保存 |
+| [folium-license](crates/folium-license/src/lib.rs) | `Store` で署名済みライセンスを登録・検証・削除 |
 | [folium-compare](crates/folium-compare/src/lib.rs) | `compare` で差分ページと変更行を取得。`compare_with_ocr` に `&Ocr` を渡すとスキャンも認識 |
 | [folium-batch](crates/folium-batch/src/lib.rs) | `Checkpoint` で再開状態を保存・復元。`Queue::pending` で次の入力を取得し、`folium::files::process_file` の結果を `record` で記録。`save_report` で JSON を保存 |
 | [folium-ocr](crates/folium-ocr/src/lib.rs) | `Ocr::recognize` が PNG とページ寸法から行を取得 |
@@ -165,7 +190,11 @@ cargo test --locked --test review --test search --test removal --test compare --
 | [一括処理](specs/batch.qnt) | 次の入力位置、失敗や中断を含むファイル別のレポート状態 |
 | [スキャン比較](specs/compare_scan.qnt) | OCR 有無でのページ対応、金額変更と追加条項の認識 |
 | [100 件の一括処理](specs/volume.qnt) | 33 件での中断・復元、残り 67 件の処理、合計 200 ページ、完了時の再開データ削除 |
+| [ページ編集](specs/edit.qnt) | 移動、複製、削除、履歴の分岐、保存後のページ順 |
+| [CLI](specs/cli.qnt) | 終了コード、ページ数、失敗件数、GUI の処理結果との一致 |
+| [ライセンス](specs/license.qnt) | 有効期間の境界、不正な更新の拒否、更新・削除 |
+| [社内配布](specs/deploy.qnt) | 2 バージョンのパッケージの識別子、更新設定、展開後の検査結果 |
 
-後半 2 件の実ファイル検証には OCR の準備後に `./scripts/verify-tenkei.sh --full` を実行します。メモリは `python3 scripts/memory.py` で別途測定します。[測定条件と結果](docs/memory.md) を参照してください。
+スキャン比較、100 件の一括処理、パッケージの検証を含めるには OCR の準備後に `./scripts/verify-tenkei.sh --full` を実行します。メモリ測定は [一括検査](docs/memory.md) と [大容量スキャンの連続 OCR・英訳](docs/scan-memory.md) に分けて実行します。
 
 各仕様は固定した操作列を対象にします。モデルによる検出漏れや OCR の精度は、この一致だけでは評価できません。

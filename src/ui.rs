@@ -1008,7 +1008,7 @@ impl Render for Folium {
                 }
                 match paths.paths() {
                     [] => (),
-                    _ if app.view == View::Edit => return,
+                    _ if app.view == View::Edit => (),
                     [path] if app.view == View::Compare => app.compare(path.clone(), cx),
                     [path] if app.view == View::Reader => app.open(path.clone(), cx),
                     files => app.choose_files(files.to_vec(), cx),
