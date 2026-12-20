@@ -38,7 +38,7 @@ uv を用意し、`./extraction/setup.sh` で [Ruri v3 30M](https://huggingface.
 
 ### 翻訳
 
-Homebrew の llama.cpp と [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) の Q4_K_M モデルを使います。入力の長さに応じて推論用メモリを調整します。[メモリ使用量の比較と再現手順](docs/translation-memory.md) を参照してください。
+Homebrew の llama.cpp（`--load-mode none` 対応版）と [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) の Q4_K_M モデルを使います。入力の長さに応じて推論用メモリを調整します。[メモリ使用量の比較と再現手順](docs/translation-memory.md) を参照してください。
 
 ```sh
 brew install llama.cpp

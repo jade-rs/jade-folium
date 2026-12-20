@@ -7,6 +7,10 @@ if [ ! -x "$runner" ]; then
     echo 'Install llama.cpp with brew install llama.cpp' >&2
     exit 1
 fi
+if ! "$runner" --help 2>&1 | grep -q -- '--load-mode'; then
+    echo 'Update llama.cpp to a version supporting --load-mode none' >&2
+    exit 1
+fi
 ln -sf "$runner" llama-completion
 
 model=Hy-MT3-1.8B-Q4_K_M.gguf
