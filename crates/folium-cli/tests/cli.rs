@@ -64,3 +64,25 @@ fn gui_queue_and_cli_agree() -> anyhow::Result<()> {
     tenkei::compare("cli", &expected, &actual).unwrap();
     Ok(())
 }
+
+#[test]
+fn license_commands_use_the_current_profile() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let invalid = home.path().join("bad.json");
+    fs::write(&invalid, b"{}")?;
+    for op in ["status", "activate", "remove"] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_folium"));
+        cmd.env("HOME", home.path()).args(["license", op]);
+        if op == "activate" {
+            assert!(!cmd.arg(&invalid).output()?.status.success());
+        } else {
+            let result = cmd.output()?;
+            assert!(result.status.success());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&result.stdout)?,
+                json!({"status":"missing"})
+            );
+        }
+    }
+    Ok(())
+}

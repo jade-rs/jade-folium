@@ -11,6 +11,8 @@ use std::{ffi::OsString, path::Path, process::ExitCode};
 const HELP: &str = "folium inspect PDF...
 folium ocr|en|ja OUTPUT_DIR PDF...
 folium compare|compare-ocr BEFORE.pdf AFTER.pdf
+folium license status|remove
+folium license activate LICENSE.json
 
 処理結果を入力順に 1 行ずつ JSON で出力します。ファイル番号とページ番号は 1 から始まります。";
 
@@ -25,6 +27,17 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
         }
         ("--version", []) => {
             println!("folium {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        ("license", [op, params @ ..]) => {
+            let store = folium_license::Store::local()?;
+            let status = match (op.to_str(), params) {
+                (Some("status"), []) => store.status()?,
+                (Some("activate"), [path]) => store.activate(Path::new(path))?,
+                (Some("remove"), []) => store.remove()?,
+                _ => bail!("{HELP}"),
+            };
+            println!("{}", json!(status));
             return Ok(ExitCode::SUCCESS);
         }
         ("compare" | "compare-ocr", [a, b]) => {

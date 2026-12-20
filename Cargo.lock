@@ -1453,6 +1453,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "folium",
+ "folium-license",
  "serde_json",
  "tempfile",
  "tenkei",
