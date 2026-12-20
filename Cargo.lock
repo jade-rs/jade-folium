@@ -1426,11 +1426,33 @@ name = "folium"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "folium-batch",
+ "folium-compare",
  "folium-extract",
  "folium-layout",
  "folium-ocr",
  "folium-pdf",
  "folium-translate",
+ "tempfile",
+]
+
+[[package]]
+name = "folium-batch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "folium-compare"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "folium-pdf",
+ "sha2 0.10.9",
 ]
 
 [[package]]

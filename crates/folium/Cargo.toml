@@ -10,3 +10,6 @@ folium-pdf = { path = "../folium-pdf" }
 folium-translate = { path = "../folium-translate" }
 folium-ocr = { path = "../folium-ocr" }
 folium-extract = { path = "../folium-extract" }
+folium-compare = { path = "../folium-compare" }
+folium-batch = { path = "../folium-batch" }
+tempfile = "3"

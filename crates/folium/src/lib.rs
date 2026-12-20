@@ -9,8 +9,11 @@
 //! # Ok(()) }
 //! ```
 use anyhow::{Context, Result, ensure};
+pub mod files;
 mod redaction;
 pub mod search;
+pub use folium_batch as batch;
+pub use folium_compare as compare;
 pub use folium_extract as extract;
 pub use folium_layout as layout;
 pub use folium_ocr as ocr;

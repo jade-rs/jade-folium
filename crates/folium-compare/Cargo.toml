@@ -1,0 +1,9 @@
+[package]
+name = "folium-compare"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+folium-pdf = { path = "../folium-pdf" }
+sha2 = "0.10"

@@ -1,0 +1,173 @@
+//! Compare the text and rendered appearance of PDF pages.
+use anyhow::Result;
+use folium_pdf::{Document, page_image};
+use sha2::{Digest, Sha256};
+
+/// Page indices start at zero. An absent side indicates insertion or deletion.
+/// A changed page with no text changes has a visual difference only.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct Change {
+    pub before: Option<usize>,
+    pub after: Option<usize>,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+}
+
+struct Page<'a> {
+    size: [f32; 2],
+    text: &'a str,
+    pixels: [u8; 32],
+}
+
+fn pages(doc: &Document) -> Result<Vec<Page<'_>>> {
+    doc.index
+        .texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let pixels = Sha256::digest(page_image(&doc.source, i)?).into();
+            Ok(Page {
+                size: doc.index.sizes[i],
+                text,
+                pixels,
+            })
+        })
+        .collect()
+}
+
+impl Page<'_> {
+    fn same(&self, other: &Self) -> bool {
+        self.size == other.size && self.pixels == other.pixels && self.text == other.text
+    }
+
+    fn score(&self, other: &Self) -> usize {
+        // One exact match outweighs any number of substitutions (PDF limit is 200 pages).
+        if self.same(other) {
+            1000
+        } else if !self.text.is_empty() && self.text.lines().next() == other.text.lines().next() {
+            3
+        } else {
+            1
+        }
+    }
+}
+
+/// Align pages in order, preferring exact matches and then a common heading.
+/// Image-only changes have no line diff. Metadata and unrendered objects are ignored.
+pub fn compare(before: &Document, after: &Document) -> Result<Vec<Change>> {
+    if before.source == after.source {
+        return Ok(Vec::new());
+    }
+    let left = pages(before)?;
+    let right = pages(after)?;
+    let mut scores = vec![vec![0; right.len() + 1]; left.len() + 1];
+    for (i, a) in left.iter().enumerate().rev() {
+        for (j, b) in right.iter().enumerate().rev() {
+            scores[i][j] = (scores[i + 1][j + 1] + a.score(b))
+                .max(scores[i + 1][j])
+                .max(scores[i][j + 1]);
+        }
+    }
+    let mut changes = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < left.len() || j < right.len() {
+        let pair = i < left.len()
+            && j < right.len()
+            && scores[i][j] == scores[i + 1][j + 1] + left[i].score(&right[j]);
+        let delete = !pair && i < left.len() && scores[i][j] == scores[i + 1][j];
+        let old = (pair || delete).then_some(i);
+        let new = (!delete).then_some(j);
+        if !pair || !left[i].same(&right[j]) {
+            let a = old.map_or("", |p| left[p].text);
+            let b = new.map_or("", |p| right[p].text);
+            let mut change = Change {
+                before: old,
+                after: new,
+                removed: Vec::new(),
+                added: Vec::new(),
+            };
+            diff(
+                &a.lines().collect::<Vec<_>>(),
+                &b.lines().collect::<Vec<_>>(),
+                &mut change,
+            );
+            changes.push(change);
+        }
+        i += usize::from(old.is_some());
+        j += usize::from(new.is_some());
+    }
+    Ok(changes)
+}
+
+// Longest common subsequence lengths for each prefix of the second sequence.
+fn lengths<'a>(
+    a: impl Iterator<Item = &'a &'a str>,
+    b: impl ExactSizeIterator<Item = &'a &'a str> + Clone,
+) -> Vec<usize> {
+    let mut row = vec![0; b.len() + 1];
+    for x in a {
+        let mut diagonal = 0;
+        for (j, y) in b.clone().enumerate() {
+            let prev = row[j + 1];
+            row[j + 1] = if x == y {
+                diagonal + 1
+            } else {
+                prev.max(row[j])
+            };
+            diagonal = prev;
+        }
+    }
+    row
+}
+
+// Hirschberg splits the line diff using only two rows of scores.
+fn diff(mut a: &[&str], mut b: &[&str], change: &mut Change) {
+    while !a.is_empty() && a.first() == b.first() {
+        a = &a[1..];
+        b = &b[1..];
+    }
+    while !a.is_empty() && a.last() == b.last() {
+        a = &a[..a.len() - 1];
+        b = &b[..b.len() - 1];
+    }
+    if a.len() <= 1 || b.is_empty() {
+        if let Some(&line) = a.first()
+            && let Some(i) = b.iter().position(|x| *x == line)
+        {
+            change
+                .added
+                .extend(b[..i].iter().chain(&b[i + 1..]).map(|s| s.to_string()));
+            return;
+        }
+        change.removed.extend(a.iter().map(|s| s.to_string()));
+        change.added.extend(b.iter().map(|s| s.to_string()));
+        return;
+    }
+    let (l, r) = a.split_at(a.len() / 2);
+    let cut = {
+        let prefix = lengths(l.iter(), b.iter());
+        let suffix = lengths(r.iter().rev(), b.iter().rev());
+        (0..=b.len())
+            .max_by_key(|&i| prefix[i] + suffix[b.len() - i])
+            .unwrap()
+    };
+    diff(l, &b[..cut], change);
+    diff(r, &b[cut..], change);
+}
+
+#[test]
+fn separate_edits_leave_repeated_and_unchanged_lines_out_of_the_diff() {
+    let mut change = Change {
+        before: Some(0),
+        after: Some(0),
+        added: Vec::new(),
+        removed: Vec::new(),
+    };
+    diff(
+        &["100", "Tax", "10", "Tax", "110"],
+        &["150", "Tax", "15", "Tax", "165"],
+        &mut change,
+    );
+    assert_eq!(change.removed, ["100", "10", "110"]);
+    assert_eq!(change.added, ["150", "15", "165"]);
+}
