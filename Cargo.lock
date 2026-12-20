@@ -1452,6 +1452,8 @@ name = "folium-compare"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "folium-layout",
+ "folium-ocr",
  "folium-pdf",
  "sha2 0.10.9",
 ]

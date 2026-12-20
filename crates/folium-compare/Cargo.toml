@@ -6,4 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 folium-pdf = { path = "../folium-pdf" }
+folium-ocr = { path = "../folium-ocr" }
+folium-layout = { path = "../folium-layout" }
 sha2 = "0.10"

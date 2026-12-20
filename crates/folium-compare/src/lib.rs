@@ -1,7 +1,10 @@
 //! Compare the text and rendered appearance of PDF pages.
-use anyhow::Result;
+use anyhow::{Context, Result};
+use folium_layout::plain_text;
+use folium_ocr::Ocr;
 use folium_pdf::{Document, page_image};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 /// Page indices start at zero. An absent side indicates insertion or deletion.
 /// A changed page with no text changes has a visual difference only.
@@ -15,22 +18,29 @@ pub struct Change {
 
 struct Page<'a> {
     size: [f32; 2],
-    text: &'a str,
+    text: Cow<'a, str>,
     pixels: [u8; 32],
 }
 
-fn pages(doc: &Document) -> Result<Vec<Page<'_>>> {
+fn pages<'a>(doc: &'a Document, ocr: Option<&Ocr>) -> Result<Vec<Page<'a>>> {
     doc.index
         .texts
         .iter()
         .enumerate()
         .map(|(i, text)| {
-            let pixels = Sha256::digest(page_image(&doc.source, i)?).into();
-            Ok(Page {
-                size: doc.index.sizes[i],
-                text,
-                pixels,
-            })
+            let png = page_image(&doc.source, i)?;
+            let size = doc.index.sizes[i];
+            let text = match ocr {
+                Some(engine) if text.trim().is_empty() => {
+                    let lines = engine
+                        .recognize(&png, size)
+                        .with_context(|| format!("{} ページ目の OCR に失敗しました", i + 1))?;
+                    Cow::Owned(plain_text(&lines))
+                }
+                _ => Cow::Borrowed(text.as_str()),
+            };
+            let pixels = Sha256::digest(&png).into();
+            Ok(Page { size, text, pixels })
         })
         .collect()
 }
@@ -55,11 +65,21 @@ impl Page<'_> {
 /// Align pages in order, preferring exact matches and then a common heading.
 /// Image-only changes have no line diff. Metadata and unrendered objects are ignored.
 pub fn compare(before: &Document, after: &Document) -> Result<Vec<Change>> {
+    compare_pages(before, after, None)
+}
+
+/// Read pages without native text with the local OCR engine before aligning them.
+/// Recognition errors are returned to the caller. Use `compare` for visual-only fallback.
+pub fn compare_with_ocr(before: &Document, after: &Document, ocr: &Ocr) -> Result<Vec<Change>> {
+    compare_pages(before, after, Some(ocr))
+}
+
+fn compare_pages(before: &Document, after: &Document, ocr: Option<&Ocr>) -> Result<Vec<Change>> {
     if before.source == after.source {
         return Ok(Vec::new());
     }
-    let left = pages(before)?;
-    let right = pages(after)?;
+    let left = pages(before, ocr)?;
+    let right = pages(after, ocr)?;
     let mut scores = vec![vec![0; right.len() + 1]; left.len() + 1];
     for (i, a) in left.iter().enumerate().rev() {
         for (j, b) in right.iter().enumerate().rev() {
@@ -78,8 +98,8 @@ pub fn compare(before: &Document, after: &Document) -> Result<Vec<Change>> {
         let old = (pair || delete).then_some(i);
         let new = (!delete).then_some(j);
         if !pair || !left[i].same(&right[j]) {
-            let a = old.map_or("", |p| left[p].text);
-            let b = new.map_or("", |p| right[p].text);
+            let a = old.map_or("", |p| left[p].text.as_ref());
+            let b = new.map_or("", |p| right[p].text.as_ref());
             let mut change = Change {
                 before: old,
                 after: new,
