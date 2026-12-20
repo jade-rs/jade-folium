@@ -9,6 +9,7 @@ impl Folium {
         let mut root = panel()
             .flex_1()
             .min_h_0()
+            .when_some(pair.ocr_note.clone(), |el, note| el.child(muted(note)))
             .when(self.review.selected_count() > 0, |el| {
                 el.child(muted(
                     "墨消しの選択は反映されません。両方の PDF の原文を表示しています。",
@@ -141,6 +142,51 @@ impl Folium {
         root.child(columns)
     }
 
+    fn file_row(&self, i: usize) -> Div {
+        let queue = &self.jobs.queue;
+        let path = &queue.files()[i];
+        let (status, color) = match queue.results().get(i) {
+            Some(Outcome::Inspected {
+                pages,
+                emails,
+                empty_pages,
+            }) => (
+                format!("{pages} ページ　文字層なし {empty_pages}　メール {emails} 件"),
+                GREEN,
+            ),
+            Some(Outcome::Recognized { pages, lines }) => {
+                (format!("{pages} ページ　{lines} 行"), GREEN)
+            }
+            Some(Outcome::Translated { pages }) => (format!("{pages} ページを翻訳済み"), GREEN),
+            Some(Outcome::Failed) => (format!("失敗　{}", self.jobs.failures[&i]), 0xa63d1a),
+            None if self.batch.is_some() && i == queue.results().len() => ("処理中".into(), GREEN),
+            _ => ("未処理".into(), MUTED),
+        };
+        row()
+            .w_full()
+            .h(px(46.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .gap_3()
+            .child(muted(format!("{:03}", i + 1)))
+            .child(icon("page").text_color(rgb(MUTED)))
+            .child(
+                div().flex_1().min_w_0().truncate().child(
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+            )
+            .child(
+                div()
+                    .max_w(relative(0.6))
+                    .text_color(rgb(color))
+                    .truncate()
+                    .child(status),
+            )
+    }
+
     pub(super) fn files_view(&self, cx: &Context<Self>) -> Div {
         let queue = &self.jobs.queue;
         let total = queue.files().len();
@@ -205,11 +251,7 @@ impl Folium {
                 "翻訳した PDF を指定フォルダに保存します。文字層のないページは OCR します。墨消しは適用しません。"
             }
         };
-        let mut rows = div()
-            .id("files-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+        let mut rows = div().flex_1().min_h_0();
         if total == 0 {
             rows = rows.child(
                 div()
@@ -223,47 +265,16 @@ impl Folium {
                     .child(heading("PDF をここにドロップ"))
                     .child(muted("複数ファイルをまとめて選択できます。")),
             );
-        }
-        for (i, path) in queue.files().iter().enumerate() {
-            let (status, color) = match queue.results().get(i) {
-                Some(Outcome::Inspected {
-                    pages,
-                    emails,
-                    empty_pages,
-                }) => (
-                    format!("{pages} ページ　文字層なし {empty_pages}　メール {emails} 件"),
-                    GREEN,
-                ),
-                Some(Outcome::Recognized { pages, lines }) => {
-                    (format!("{pages} ページ　{lines} 行"), GREEN)
-                }
-                Some(Outcome::Translated { pages }) => (format!("{pages} ページを翻訳済み"), GREEN),
-                Some(Outcome::Failed) => (format!("失敗　{}", self.jobs.failures[&i]), 0xa63d1a),
-                None if self.batch.is_some() && i == done => ("処理中".into(), GREEN),
-                _ => ("未処理".into(), MUTED),
-            };
+        } else {
             rows = rows.child(
-                row()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .py_3()
-                    .gap_3()
-                    .child(muted(format!("{:03}", i + 1)))
-                    .child(icon("page").text_color(rgb(MUTED)))
-                    .child(
-                        div().flex_1().min_w_0().truncate().child(
-                            path.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned(),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .max_w(relative(0.6))
-                            .text_color(rgb(color))
-                            .child(status),
-                    ),
+                uniform_list(
+                    "files-list",
+                    total,
+                    cx.processor(|app, range: std::ops::Range<usize>, _, _| {
+                        range.map(|i| app.file_row(i)).collect::<Vec<_>>()
+                    }),
+                )
+                .size_full(),
             );
         }
         let run = if saved || done > 0 {

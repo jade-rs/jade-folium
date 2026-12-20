@@ -17,6 +17,7 @@ pub(super) enum View {
 pub(super) struct Comparison {
     pub other: Document,
     pub changes: Vec<Change>,
+    pub ocr_note: Option<String>,
     pub index: usize,
     pub previews: [Option<Arc<Image>>; 2],
 }
@@ -91,7 +92,15 @@ impl Folium {
             return Ok(());
         }
         let store = Checkpoint::open(&folder)?;
-        if let Some((queue, directory)) = store.load()? {
+        let restored = match store.load() {
+            Ok(state) => state,
+            Err(err) => {
+                self.jobs.checkpoint = Some(store);
+                self.view = View::Files;
+                return Err(err);
+            }
+        };
+        if let Some((queue, directory)) = restored {
             let failures = queue
                 .results()
                 .iter()
@@ -311,10 +320,21 @@ impl Folium {
             cx,
             move || {
                 let other = Document::open(path)?;
-                let changes = compare::compare(book.document(), &other)?;
+                let before = book.document();
+                let scans = before.index.texts.iter().chain(&other.index.texts)
+                    .any(|text| text.trim().is_empty()) && before.source != other.source;
+                let (changes, ocr_note) = if scans {
+                    match compare::compare_with_ocr(before, &other, &folium::ocr::Ocr::default()) {
+                        Ok(changes) => (changes, Some("文字層のないページには OCR を使用しました。認識結果を原本と照合してください。".into())),
+                        Err(err) => (compare::compare(before, &other)?, Some(format!("OCR を使用できないため、文字層と画像で比較しました。{err}"))),
+                    }
+                } else {
+                    (compare::compare(before, &other)?, None)
+                };
                 Ok(Comparison {
                     other,
                     changes,
+                    ocr_note,
                     index: 0,
                     previews: [None, None],
                 })
