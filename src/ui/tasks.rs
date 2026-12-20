@@ -146,6 +146,7 @@ impl Folium {
         let total = queue.files().len();
         let done = queue.results().len();
         let task = queue.task();
+        let saved = self.jobs.checkpoint.is_some();
         let mut tasks = row().gap_1().rounded_lg().bg(rgb(HOVER)).p_1();
         for (id, title, choice) in [
             ("inspect", "PDF 検査", FileTask::Inspect),
@@ -158,19 +159,27 @@ impl Folium {
                     id,
                     title,
                     Action::Work(Work::Task(choice)),
-                    done == 0 || task == choice,
+                    (!saved && done == 0) || task == choice,
                     cx,
                 )
                 .when(task == choice, |el| {
                     el.bg(white()).text_color(rgb(GREEN)).shadow_sm()
                 })
-                .when(task != choice && done == 0, |el| {
+                .when(task != choice && !saved && done == 0, |el| {
                     el.hover(|s| s.bg(rgb(LINE)))
                 }),
             );
         }
-        let choose = self
-            .control(
+        let choose = if saved {
+            self.control(
+                "discard",
+                "再開データを破棄",
+                Action::Work(Work::Discard),
+                true,
+                cx,
+            )
+        } else {
+            self.control(
                 "choose",
                 if done > 0 {
                     "新しい一括処理"
@@ -183,7 +192,8 @@ impl Folium {
             )
             .child(icon("folder"))
             .border_1()
-            .border_color(rgb(LINE));
+            .border_color(rgb(LINE))
+        };
         let detail = match task {
             FileTask::Inspect => {
                 "ページ数、文字層のないページ数、本文のメールアドレス候補数を調べます。墨消しの検証は含みません。"
@@ -256,7 +266,7 @@ impl Folium {
                     ),
             );
         }
-        let run = if done > 0 {
+        let run = if saved || done > 0 {
             "続きから再開"
         } else if task == FileTask::Inspect {
             "検査を開始"
@@ -289,6 +299,9 @@ impl Folium {
                 .min_h_0()
                 .child(row().justify_between().child(tasks).child(choose))
                 .child(muted(detail))
+                .child(muted(
+                    "再開用にファイルのパスと進捗をこの Mac に保存し、完了時に削除します。",
+                ))
                 .child(rows)
                 .when_some(self.jobs.directory.as_ref(), |el, dir| {
                     el.child(muted(format!("出力先　{}", dir.display())).truncate())

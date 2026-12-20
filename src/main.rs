@@ -568,6 +568,9 @@ fn main() {
                     })
                     .detach();
                     let mut app = Folium::default();
+                    if let Err(err) = app.restore_jobs() {
+                        app.notice = Some(Err(format!("一括処理の復元に失敗しました　{err}")));
+                    }
                     if paths.len() > 1 {
                         app.choose_files(paths, cx);
                     } else if let Some(p) = paths.into_iter().next() {

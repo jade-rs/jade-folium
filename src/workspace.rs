@@ -1,6 +1,6 @@
 use super::*;
 use folium::{
-    batch::{Outcome, Queue, Task as FileTask},
+    batch::{Checkpoint, Outcome, Queue, Task as FileTask},
     compare::{self, Change},
     files::process_file,
 };
@@ -23,6 +23,7 @@ pub(super) struct Comparison {
 
 pub(super) struct Jobs {
     pub queue: Queue,
+    pub checkpoint: Option<Checkpoint>,
     pub directory: Option<PathBuf>,
     pub failures: BTreeMap<usize, String>,
 }
@@ -30,6 +31,7 @@ impl Jobs {
     pub fn new(files: Vec<PathBuf>, task: FileTask) -> Self {
         Self {
             queue: Queue::new(task, files),
+            checkpoint: None,
             directory: None,
             failures: BTreeMap::new(),
         }
@@ -48,13 +50,69 @@ pub(super) enum Work {
     Change(usize),
     Files,
     Choose,
+    Discard,
     Task(FileTask),
     Run,
     Report,
     Receipt,
 }
 
+fn checkpoint_folder() -> anyhow::Result<PathBuf> {
+    Ok(std::env::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("ホームディレクトリがありません"))?
+        .join("Library/Application Support/Folium"))
+}
+
+impl Jobs {
+    fn save_progress(&mut self) -> anyhow::Result<()> {
+        if self.checkpoint.is_none() {
+            let store = Checkpoint::open(&checkpoint_folder()?)?;
+            anyhow::ensure!(
+                store.load()?.is_none(),
+                "未完了の一括処理があります。アプリを開き直してください"
+            );
+            self.checkpoint = Some(store);
+        }
+        self.checkpoint
+            .as_ref()
+            .unwrap()
+            .save(&self.queue, self.directory.as_deref())?;
+        if self.queue.pending().is_none() {
+            self.checkpoint = None;
+        }
+        Ok(())
+    }
+}
+
 impl Folium {
+    pub(super) fn restore_jobs(&mut self) -> anyhow::Result<()> {
+        let folder = checkpoint_folder()?;
+        if !folder.join("pending.json").try_exists()? {
+            return Ok(());
+        }
+        let store = Checkpoint::open(&folder)?;
+        if let Some((queue, directory)) = store.load()? {
+            let failures = queue
+                .results()
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| matches!(r, Outcome::Failed))
+                .map(|(i, _)| (i, "前回の処理".into()))
+                .collect();
+            self.jobs = Jobs {
+                queue,
+                directory,
+                failures,
+                checkpoint: Some(store),
+            };
+            self.view = View::Files;
+            self.notice = Some(Ok(
+                "前回の一括処理を復元しました。入力と出力先を確認して再開してください。".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn workspace(&mut self, work: Work, cx: &mut Context<Self>) {
         match work {
             Work::Back => {
@@ -63,8 +121,16 @@ impl Folium {
             }
             Work::Files => self.view = View::Files,
             Work::Change(index) => self.preview_change(index, cx),
+            Work::Discard => {
+                if let Some(store) = &self.jobs.checkpoint {
+                    match store.clear() {
+                        Ok(()) => self.jobs = Jobs::default(),
+                        Err(err) => self.notice = Some(Err(err.to_string())),
+                    }
+                }
+            }
             Work::Task(task) => {
-                if self.jobs.queue.results().is_empty() {
+                if self.jobs.checkpoint.is_none() && self.jobs.queue.results().is_empty() {
                     self.jobs = Jobs::new(self.jobs.queue.files().to_vec(), task);
                 }
             }
@@ -157,13 +223,30 @@ impl Folium {
         if self.busy.is_some() {
             return;
         }
+        if self.jobs.checkpoint.is_some() {
+            self.notice = Some(Err(
+                "未完了の一括処理を再開するか、再開データを破棄してください。".into(),
+            ));
+            self.view = View::Files;
+            cx.notify();
+            return;
+        }
         self.comparison = None;
+        let files = files
+            .into_iter()
+            .map(|p| std::path::absolute(&p).unwrap_or(p))
+            .collect();
         self.jobs = Jobs::new(files, self.jobs.queue.task());
         self.view = View::Files;
         self.notice = None;
         cx.notify();
     }
     fn run_files(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = self.jobs.save_progress() {
+            self.notice = Some(Err(format!("再開データを保存できません　{err}")));
+            cx.notify();
+            return;
+        }
         let queue = &self.jobs.queue;
         let start = queue.results().len();
         let total = queue.files().len();
@@ -192,6 +275,15 @@ impl Folium {
                             Outcome::Failed
                         });
                         app.jobs.queue.record(outcome);
+                        if let Err(err) = app.jobs.save_progress() {
+                            app.notice = Some(Err(format!(
+                                "再開位置を更新できないため停止しました　{err}"
+                            )));
+                            app.batch = None;
+                            app.busy = None;
+                            cx.notify();
+                            return false;
+                        }
                         let batch = app.batch.as_mut().unwrap();
                         cx.notify();
                         if batch.stop || i + 1 == total {

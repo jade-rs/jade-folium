@@ -88,8 +88,10 @@ PDF の文字層と 144 dpi の描画を比較します。画像だけのペー�
 
 - 「PDF 検査」は総ページ数、文字を抽出できないページ数、文字層のメール候補数を集計します。画像内の文字は対象外です。候補が 0 件でも除去の成功は判断できません。
 - 「OCR」は改ページ文字で区切った `001-sample-ocr.txt` を保存します。「英訳」「和訳」は `001-sample-en.pdf`、`001-sample-ja.pdf` のように連番付きで保存します。既存ファイルは上書きせず、その分を失敗として次へ進みます。
-- 中断すると処理中のファイルを終えて停止します。同じアプリ内で「続きから再開」を押すと、失敗分を含む処理済みファイルを飛ばします。新しい一括処理を始めるかアプリを終了すると再開位置は失われます。
+- 中断すると処理中のファイルを終えて停止します。アプリを終了しても、次回の「一括処理」で「続きから再開」を押すと失敗分を含む処理済みファイルを飛ばします。未処理のファイルは元のパスから読み直します。再開までに内容を差し替えないでください。
 - 「レポートを保存」で入力順の番号、処理状態、集計値を `batch.json` に保存します。中断時には未処理分も含みます。どちらの JSON にもファイル名や原文は入りません。
+
+再開用に 1 件のバッチを `~/Library/Application Support/Folium/pending.json` に保存します。入力と出力先の絶対パス、処理種別、処理結果を含む所有者専用の平文ファイルです。PDF 本文やエラーの詳細は含みません。処理完了か「再開データを破棄」で削除します。出力済みのファイルは残ります。出力直後、進捗の記録前に強制終了した場合は再開時に同名出力を上書きせず失敗として記録します。
 
 ## 対応範囲
 
@@ -125,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | [folium](crates/folium/src/lib.rs) | `Book` がページ単位の処理結果を保持し、一括処理と保存を担当 |
 | [folium-pdf](crates/folium-pdf/src/lib.rs) | `Document::open`、`page_image`、`thumbnails`、`Review`、墨消し用の `save_masks`、検査結果付きの `save_with_report`、再検査用の `inspect_masks`、`translated_pdf` |
 | [folium-compare](crates/folium-compare/src/lib.rs) | `compare` が 2 つの `Document` から差分ページと変更行を取得 |
-| [folium-batch](crates/folium-batch/src/lib.rs) | `Queue::pending` で次の入力を取得し、`folium::files::process_file` の結果を `record` で記録。`save_report` で JSON を保存 |
+| [folium-batch](crates/folium-batch/src/lib.rs) | `Checkpoint` で再開状態を保存・復元。`Queue::pending` で次の入力を取得し、`folium::files::process_file` の結果を `record` で記録。`save_report` で JSON を保存 |
 | [folium-ocr](crates/folium-ocr/src/lib.rs) | `Ocr::recognize` が PNG とページ寸法から行を取得 |
 | [folium-translate](crates/folium-translate/src/lib.rs) | `Translator::translate` で文字列、`translate_lines` で位置付きの行を翻訳 |
 | [folium-extract](crates/folium-extract/src/lib.rs) | `Extractor::extract` がページ別の本文から値、ページ番号、根拠行を取得 |
