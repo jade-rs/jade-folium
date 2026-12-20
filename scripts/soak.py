@@ -44,11 +44,11 @@ def gpu_recording(sampler, output):
     with path.open("xb") as stream, subprocess.Popen([sampler], stdout=stream) as gpu:
         try:
             # Include a baseline and sample the return to idle.
-            time.sleep(10)
+            time.sleep(15)
             if gpu.poll() is not None or not path.stat().st_size:
                 raise RuntimeError("GPU sampler failed to start")
             yield
-            time.sleep(10)
+            time.sleep(15)
             if gpu.poll() is not None:
                 raise RuntimeError("GPU sampler stopped early")
         finally:

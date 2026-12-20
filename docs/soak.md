@@ -61,3 +61,21 @@ python3 scripts/soak.py target/soak-run --seconds 1800
 GPU ドライバの使用中メモリは開始約 14 秒後から約 2,017 秒後までの 60 点で中央値 1,069.97 MiB、最大 2,380.95 MiB だった。観測間隔は最長 143 秒で、終了前の約 32 秒も記録できなかった。全区間のピークは判定できない。
 
 この範囲では文書処理ごとに使用中ヒープが増え続ける兆候は見られなかった。前の試験で起きた子プロセスの回収遅延の原因は特定できていない。GPU のプロセス別の実常駐量、長文や数百ページの入力、長時間の GUI 利用、数時間以上のリークについてはこの結果から判断できない。
+
+## 現行の計測方法
+
+GPU の統計は同じプロセスから毎秒 IOKit の PerformanceStatistics を読み取る。単一の Apple GPU を想定し、他のアプリを含むシステム全体の値を記録する。計測用のコマンドを繰り返し起動せず、推論中の子プロセスに診断ツールを接続しない。親の実行ファイルは起動ディスクの一時領域にコピーする。モデルとヘルパーが置かれたディスクは試験の間接続したままにする。
+
+```sh
+run=$(mktemp -d)
+clang -O2 scripts/gpu-sample.c -framework IOKit -framework CoreFoundation -o "$run/gpu"
+python3 scripts/soak.py "$run/report" --seconds 3600 --gpu-sampler "$run/gpu"
+python3 scripts/soak-gpu-summary.py "$run/report" "$run/report/gpu.csv"
+python3 scripts/soak-gpu-summary.py "$run/report" "$run/report/gpu.csv" --boundaries
+```
+
+計測環境では既定の SDK とリンカーの組み合わせで型定義の読み込みに失敗したため、clang に `-isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk` を追加した。
+
+- 通常の集計では開始から 5 分ずつ区切る。最後の窓は試験の終了までとする。
+- `--boundaries` では 0 行目が開始直前 10 秒、1 以降が各文書の破棄と子プロセスの終了を確認した直後 10 秒の集計。最初の ps 観測時刻と処理側の経過時間を使うため数秒ずれる場合がある。次の文書はすぐに始まるため、区間には次の OCR なども含まれ得る。
+- allocated はドライバが確保したシステムメモリ、in_use はその使用量。単位は MiB。システム全体の変動だけから、アプリ単独の GPU メモリリークの有無は結論づけない。
