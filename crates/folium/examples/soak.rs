@@ -68,11 +68,26 @@ mod mac {
                 .args(["-o", "rss=", "-p", &id().to_string()])
                 .output()?;
             let rss = std::str::from_utf8(&output.stdout)?.trim().parse::<u64>()?;
-            // SAFETY: this standalone process expects no children and discards status.
-            let child = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-            ensure!(
-                child == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
-            );
+            let deadline = Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let mut status = 0;
+                // SAFETY: status is writable and this standalone worker owns its children.
+                let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+                let errno = (pid < 0)
+                    .then(|| std::io::Error::last_os_error().raw_os_error())
+                    .flatten();
+                if errno == Some(libc::ECHILD) {
+                    break;
+                }
+                eprintln!("iteration={i} waitpid={pid} status={status} errno={errno:?}");
+                ensure!(pid <= 0, "unexpected unreaped process {pid}");
+                ensure!(
+                    pid == 0 || errno == Some(libc::EINTR),
+                    "waitpid error {errno:?}"
+                );
+                ensure!(Instant::now() < deadline, "child still running");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             println!(
                 "{i},{:.3},{rss},{}",
                 start.elapsed().as_secs_f64(),
