@@ -1,0 +1,13 @@
+[package]
+name = "folium-mcp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+folium-sdk = { path = "../folium-sdk" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tenkei = "=0.1.0"

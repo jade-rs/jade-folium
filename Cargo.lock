@@ -1511,6 +1511,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "folium-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "folium-sdk",
+ "serde_json",
+ "tempfile",
+ "tenkei",
+]
+
+[[package]]
 name = "folium-ocr"
 version = "0.1.0"
 dependencies = [
