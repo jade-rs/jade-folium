@@ -17,6 +17,13 @@ module review {
     observation' = observe(n, Set()),
   }
 
+  action addRows(n) = all {
+    count' = count + n,
+    chosen' = chosen,
+    command' = { kind: "append", value: n },
+    observation' = observe(count + n, chosen),
+  }
+
   action toggle(i) = {
     val updated = if (i >= count) chosen
       else if (chosen.contains(i)) chosen.exclude(Set(i))
@@ -34,7 +41,11 @@ module review {
     .expect(observation.ids == [0, 2])
     .then(toggle(2)).then(toggle(0))
     .expect(not(observation.enabled))
-    .then(toggle(1)).then(openFile(2))
+    .then(toggle(1)).then(addRows(2))
+    .expect(observation.ids == [1])
+    .then(toggle(4)).then(addRows(0))
+    .expect(observation.ids == [1, 4])
+    .then(openFile(2))
     .expect(not(observation.enabled))
     .then(toggle(2)).then(toggle(1))
     .expect(observation.ids == [1])

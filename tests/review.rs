@@ -7,6 +7,7 @@ use serde_json::json;
 enum Command {
     Open(usize),
     Toggle(usize),
+    Append(usize),
 }
 
 #[test]
@@ -22,6 +23,10 @@ fn saved_selection_history() {
             Command::Open(n) => {
                 count = n;
                 review = Review::new(n);
+            }
+            Command::Append(n) => {
+                count += n;
+                review.extend(n);
             }
             Command::Toggle(id) => review.toggle(id),
         }

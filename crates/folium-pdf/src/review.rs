@@ -10,6 +10,10 @@ impl Review {
         }
     }
 
+    pub fn extend(&mut self, count: usize) {
+        self.selected.resize(self.selected.len() + count, false);
+    }
+
     pub fn toggle(&mut self, id: usize) {
         if let Some(selected) = self.selected.get_mut(id) {
             *selected = !*selected;

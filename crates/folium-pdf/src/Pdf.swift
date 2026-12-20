@@ -5,6 +5,11 @@ struct Failure: Error {
     init(_ message: String) { self.message = message }
 }
 
+struct Mask: Decodable {
+    let page: Int
+    let bounds: CGRect
+}
+
 struct Hit: Encodable {
     let page: Int
     let text: String
@@ -92,7 +97,7 @@ func inspect(_ document: PDFDocument, includeLines: Bool, includeHits: Bool) thr
                   box.contains(selection.bounds(for: page)), !selection.bounds(for: page).isEmpty else {
                 throw Failure("メールアドレスの位置を確認できませんでした。")
             }
-            let bounds = selection.bounds(for: page).insetBy(dx: -2, dy: -2).integral
+            let bounds = selection.bounds(for: page).insetBy(dx: -2, dy: -2).integral.intersection(box)
             hits.append(Hit(page: index, text: address, bounds: bounds))
             guard hits.count <= 5000 else { throw Failure("メールアドレスの候補が多すぎます。") }
         }
@@ -100,7 +105,7 @@ func inspect(_ document: PDFDocument, includeLines: Bool, includeHits: Bool) thr
     return Inspection(pages: document.pageCount, sizes: sizes, texts: texts, lines: lines, hits: hits)
 }
 
-func raster(_ page: PDFPage, index: Int, hits: [Hit], selected: Set<Int>, scale: CGFloat = 2,
+func raster(_ page: PDFPage, index: Int, masks: [Mask] = [], scale: CGFloat = 2,
             edit: (CGContext) throws -> Void = { _ in }) throws -> CGImage {
     let box = page.bounds(for: .cropBox)
     let width = Int(ceil(box.width * scale))
@@ -116,8 +121,9 @@ func raster(_ page: PDFPage, index: Int, hits: [Hit], selected: Set<Int>, scale:
     canvas.restoreGState()
     canvas.setShouldAntialias(false)
     canvas.setFillColor(gray: 0, alpha: 1)
-    for id in selected where hits[id].page == index {
-        canvas.fill(hits[id].bounds)
+    for mask in masks where mask.page == index {
+        let pixels = canvas.convertToDeviceSpace(mask.bounds).integral
+        canvas.fill(canvas.convertToUserSpace(pixels))
     }
     try edit(canvas)
     guard let image = canvas.makeImage() else { throw rendering }
@@ -125,7 +131,7 @@ func raster(_ page: PDFPage, index: Int, hits: [Hit], selected: Set<Int>, scale:
 }
 
 enum Output {
-    case redacted([Hit], Set<Int>)
+    case redacted([Mask])
     case translated([[Line]])
 }
 
@@ -177,6 +183,44 @@ func drawTranslations(_ lines: [Line], foregrounds: [CGFloat], to pdf: CGContext
     }
 }
 
+func validate(_ masks: [Mask], info: Inspection) throws {
+    guard !masks.isEmpty else { throw invalid }
+    for mask in masks {
+        guard info.sizes.indices.contains(mask.page) else { throw invalid }
+        let size = info.sizes[mask.page]
+        let box = mask.bounds
+        guard box.size.width > 0, box.size.height > 0,
+              CGRect(x: 0, y: 0, width: size[0], height: size[1]).insetBy(dx: -0.001, dy: -0.001).contains(box)
+        else { throw invalid }
+    }
+}
+
+func verify(_ page: PDFPage, index: Int, masks: [Mask]) throws {
+    guard page.numberOfCharacters == 0, page.annotations.isEmpty else { throw writing }
+    let selected = masks.filter { $0.page == index }
+    if selected.isEmpty { return }
+    try autoreleasepool {
+        _ = try raster(page, index: index) { canvas in
+            guard let bytes = canvas.data?.assumingMemoryBound(to: UInt8.self) else { throw rendering }
+            for mask in selected {
+                let rect = canvas.convertToDeviceSpace(mask.bounds).integral
+                let left = max(0, Int(rect.minX)), right = min(canvas.width, Int(rect.maxX))
+                let top = max(0, Int(rect.minY)), bottom = min(canvas.height, Int(rect.maxY))
+                guard left < right, top < bottom else { throw invalid }
+                for row in top..<bottom {
+                    let pixels = bytes.advanced(by: row * canvas.bytesPerRow)
+                    for x in left..<right {
+                        let offset = x * 4
+                        guard pixels[offset] <= 8, pixels[offset+1] <= 8, pixels[offset+2] <= 8 else {
+                            throw Failure("\(index+1) ページ目の墨消し範囲に黒以外の画素があります。")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 func export(_ document: PDFDocument, output: Output) throws -> Data {
     let data = NSMutableData()
     guard let consumer = CGDataConsumer(data: data),
@@ -187,11 +231,11 @@ func export(_ document: PDFDocument, output: Output) throws -> Data {
             var box = page.bounds(for: .cropBox)
             pdf.beginPage(mediaBox: &box)
             switch output {
-            case let .redacted(hits, selected):
-                pdf.draw(try raster(page, index: index, hits: hits, selected: selected), in: box)
+            case let .redacted(masks):
+                pdf.draw(try raster(page, index: index, masks: masks), in: box)
             case let .translated(pages):
                 var foregrounds: [CGFloat] = []
-                let image = try raster(page, index: index, hits: [], selected: []) { canvas in
+                let image = try raster(page, index: index) { canvas in
                     foregrounds = try clearLines(pages[index], in: box, on: canvas)
                 }
                 pdf.draw(image, in: box)
@@ -205,10 +249,12 @@ func export(_ document: PDFDocument, output: Output) throws -> Data {
         throw writing
     }
     for index in 0..<result.pageCount {
-        guard let page = result.page(at: index), page.annotations.isEmpty else { throw writing }
+        guard let page = result.page(at: index), page.annotations.isEmpty,
+              let source = document.page(at: index),
+              page.bounds(for: .cropBox) == source.bounds(for: .cropBox) else { throw writing }
         switch output {
-        case .redacted:
-            guard page.numberOfCharacters == 0 else { throw writing }
+        case let .redacted(masks):
+            try verify(page, index: index, masks: masks)
         case let .translated(pages):
             guard pages[index].isEmpty || page.numberOfCharacters > 0 else { throw writing }
         }
@@ -219,19 +265,25 @@ func export(_ document: PDFDocument, output: Output) throws -> Data {
 func run(_ args: [String]) throws -> Data {
     let limit = 50 * 1024 * 1024
     let translating = args == ["translate"]
-    let inputLimit = translating ? 2 * limit + 8 : limit
+    let masking = args == ["mask"] || args == ["verify"]
+    let inputLimit = translating || masking ? 2 * limit + 8 : limit
     var input = Data()
     while let chunk = try FileHandle.standardInput.read(upToCount: 1024 * 1024), !chunk.isEmpty {
         guard input.count + chunk.count <= inputLimit else { throw Failure("50 MB以下のPDFを選んでください。") }
         input.append(chunk)
     }
     var translations: [[Line]]?
-    if translating {
+    var masks: [Mask]?
+    if translating || masking {
         guard input.count >= 8 else { throw invalid }
         let length = input.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         guard length <= limit, 8 + Int(length) < input.count else { throw invalid }
         let end = 8 + Int(length)
-        translations = try JSONDecoder().decode([[Line]].self, from: input[8..<end])
+        if masking {
+            masks = try JSONDecoder().decode([Mask].self, from: input[8..<end])
+        } else {
+            translations = try JSONDecoder().decode([[Line]].self, from: input[8..<end])
+        }
         input.removeFirst(end)
     }
     guard input.count <= limit, input.starts(with: "%PDF-".utf8),
@@ -239,6 +291,18 @@ func run(_ args: [String]) throws -> Data {
         throw Failure("PDFを開けません。50 MB以下のパスワード不要なPDFを選んでください。")
     }
     let info = try inspect(document, includeLines: args == ["inspect"], includeHits: args.first == "export")
+    if let masks {
+        try validate(masks, info: info)
+        if args == ["verify"] {
+            for index in 0..<info.pages {
+                guard let page = document.page(at: index) else { throw rendering }
+                try verify(page, index: index, masks: masks)
+            }
+            return try JSONEncoder().encode(info.pages)
+        }
+        let header = withUnsafeBytes(of: UInt64(info.pages).bigEndian) { Data($0) }
+        return try header + export(document, output: .redacted(masks))
+    }
     if let translations {
         guard translations.count == info.pages else { throw invalid }
         return try export(document, output: .translated(translations))
@@ -248,7 +312,7 @@ func run(_ args: [String]) throws -> Data {
         let pictures: [Data] = try info.sizes.enumerated().map { index, size in
             try autoreleasepool {
                 guard let page = document.page(at: index) else { throw rendering }
-                let image = try raster(page, index: index, hits: [], selected: [], scale: 224 / max(size[0], size[1]))
+                let image = try raster(page, index: index, scale: 224 / max(size[0], size[1]))
                 guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw rendering }
                 return data
             }
@@ -258,7 +322,7 @@ func run(_ args: [String]) throws -> Data {
     guard args.count == 2 else { throw invalid }
     if args[0] == "image", let index = Int(args[1]), info.sizes.indices.contains(index),
        let page = document.page(at: index) {
-        let image = try raster(page, index: index, hits: [], selected: [])
+        let image = try raster(page, index: index)
         guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw rendering }
         return png
     }
@@ -271,8 +335,9 @@ func run(_ args: [String]) throws -> Data {
             selected.insert(id)
         }
     }
-    guard !selected.isEmpty else { throw invalid }
-    return try export(document, output: .redacted(info.hits, selected))
+    let chosen = selected.map { Mask(page: info.hits[$0].page, bounds: info.hits[$0].bounds) }
+    try validate(chosen, info: info)
+    return try export(document, output: .redacted(chosen))
 }
 
 do {

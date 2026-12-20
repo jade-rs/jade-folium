@@ -12,9 +12,10 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 pub struct Hit {
     pub page: usize,
+    #[serde(skip_serializing)]
     pub text: String,
     pub bounds: [[f32; 2]; 2],
 }
@@ -94,12 +95,48 @@ pub fn save(bytes: &[u8], path: &Path, ids: &[usize]) -> Result<()> {
 }
 
 pub fn translated_pdf(bytes: &[u8], pages: &[&[Line]]) -> Result<Vec<u8>> {
-    let json = serde_json::to_vec(pages)?;
+    with_layout(bytes, pages, "translate")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Inspection {
+    pub pages: usize,
+    pub masks: usize,
+}
+
+/// Rasterize selected PDF rectangles and inspect the rendered result before writing a new file.
+pub fn save_masks(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<Inspection> {
+    let output = with_layout(bytes, hits, "mask")?;
+    let (header, pdf) = output.split_at_checked(8).context("検査結果がありません")?;
+    let pages = usize::try_from(u64::from_be_bytes(header.try_into()?))?;
+    ensure!(
+        pages > 0 && pdf.starts_with(b"%PDF-"),
+        "PDF の生成に失敗しました"
+    );
+    write_new(path, pdf)?;
+    Ok(Inspection {
+        pages,
+        masks: hits.len(),
+    })
+}
+
+/// Check for text and annotations on all pages and black pixels at every supplied mask.
+/// This cannot detect missed regions or prove that arbitrary input lacks hidden objects.
+pub fn inspect_masks(output: &[u8], hits: &[Hit]) -> Result<Inspection> {
+    let pages = serde_json::from_slice(&with_layout(output, hits, "verify")?)?;
+    Ok(Inspection {
+        pages,
+        masks: hits.len(),
+    })
+}
+
+fn with_layout<T: serde::Serialize>(bytes: &[u8], layout: &[T], action: &str) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(layout)?;
     let mut input = Vec::with_capacity(8 + json.len() + bytes.len());
     input.extend((json.len() as u64).to_be_bytes());
     input.extend(json);
     input.extend_from_slice(bytes);
-    run(&input, &["translate"])
+    run(&input, &[action])
 }
 
 pub fn write_new(path: &Path, output: &[u8]) -> Result<()> {
