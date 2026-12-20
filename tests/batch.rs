@@ -99,6 +99,9 @@ fn snapshots_contain_only_file_numbers_and_metrics() -> anyhow::Result<()> {
         queue.save_report(&path)?;
         queue.record(Outcome::Failed);
         assert!(queue.save_report(&path).is_err());
+        let wrong = path.with_extension("pdf");
+        assert!(queue.save_report(&wrong).is_err());
+        assert!(!wrong.exists());
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(path)?)?,
             json!({

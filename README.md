@@ -66,6 +66,31 @@ brew install llama.cpp
 
 本文、OCR、抽出、翻訳は墨消し前の原本を使います。コピーすると原本の情報がクリップボードに残ります。検出漏れや位置ずれがあり得るため、機密文書を配布する前の最終検査には使わないでください。
 
+墨消し済み PDF の保存後、「前回の検査レポートを保存」で `inspection.json` を書き出せます。直前に保存した PDF の SHA-256、ページごとの墨消し件数、ページ寸法・文字層・注釈・黒塗りの検査結果を記録します。選択を変えても次に PDF を保存するまで内容は変わりません。別の文書を開く前に保存してください。
+
+## 文書を比較する
+
+サンプルを開き、次のコマンドで改訂版を作ります。「文書比較」で `revision.pdf` を選ぶと、契約金額の変更と追加条項の 2 件が表示されます。左右キーで差分を移動し、Esc で閲覧に戻ります。
+
+```sh
+swift examples/revision.swift target/revision.pdf
+```
+
+PDF の文字層と 144 dpi の描画を比較します。画像だけのページでは見た目の変化を判定し、OCR や非表示のメタデータの比較は行いません。同じようなページが続く場合は左右の対応も確認してください。
+
+## 複数の PDF を一括処理する
+
+「一括処理」で PDF を複数選択するか、まとめてドロップします。起動時にも複数指定できます。**比較と一括処理は原本を使います。閲覧画面の墨消し選択は反映されません。**
+
+```sh
+./scripts/dev-app.sh target/sample.pdf target/revision.pdf
+```
+
+- 「PDF 検査」は総ページ数、文字を抽出できないページ数、文字層のメール候補数を集計します。画像内の文字は対象外です。候補が 0 件でも除去の成功は判断できません。
+- 「OCR」は改ページ文字で区切った `001-sample-ocr.txt` を保存します。「英訳」「和訳」は `001-sample-en.pdf`、`001-sample-ja.pdf` のように連番付きで保存します。既存ファイルは上書きせず、その分を失敗として次へ進みます。
+- 中断すると処理中のファイルを終えて停止します。同じアプリ内で「続きから再開」を押すと、失敗分を含む処理済みファイルを飛ばします。新しい一括処理を始めるかアプリを終了すると再開位置は失われます。
+- 「レポートを保存」で入力順の番号、処理状態、集計値を `batch.json` に保存します。中断時には未処理分も含みます。どちらの JSON にもファイル名や原文は入りません。
+
 ## 対応範囲
 
 - Ruri が同じ行の項目名を日付、金額、法人名、人名に分類します。該当する形式の値と根拠行が原文に存在する場合に候補を表示します。表の復元や文章中の任意の値の抽出には未対応です。
@@ -98,7 +123,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | crate | 主な API |
 | --- | --- |
 | [folium](crates/folium/src/lib.rs) | `Book` がページ単位の処理結果を保持し、一括処理と保存を担当 |
-| [folium-pdf](crates/folium-pdf/src/lib.rs) | `Document::open`、`page_image`、`thumbnails`、`Review`、墨消し用の `save_masks`、再検査用の `inspect_masks`、`translated_pdf` |
+| [folium-pdf](crates/folium-pdf/src/lib.rs) | `Document::open`、`page_image`、`thumbnails`、`Review`、墨消し用の `save_masks`、検査結果付きの `save_with_report`、再検査用の `inspect_masks`、`translated_pdf` |
+| [folium-compare](crates/folium-compare/src/lib.rs) | `compare` が 2 つの `Document` から差分ページと変更行を取得 |
+| [folium-batch](crates/folium-batch/src/lib.rs) | `Queue::pending` で次の入力を取得し、`folium::files::process_file` の結果を `record` で記録。`save_report` で JSON を保存 |
 | [folium-ocr](crates/folium-ocr/src/lib.rs) | `Ocr::recognize` が PNG とページ寸法から行を取得 |
 | [folium-translate](crates/folium-translate/src/lib.rs) | `Translator::translate` で文字列、`translate_lines` で位置付きの行を翻訳 |
 | [folium-extract](crates/folium-extract/src/lib.rs) | `Extractor::extract` がページ別の本文から値、ページ番号、根拠行を取得 |
@@ -123,7 +150,7 @@ extraction/.venv/bin/python extraction/test_extract.py
 [Tenkei](https://github.com/bokuweb/tenkei) で保存済みの操作履歴を再生します。履歴の再生成には Node.js と Quint 0.33.1 を使います。
 
 ```sh
-cargo test --locked --test review --test search --test removal
+cargo test --locked --test review --test search --test removal --test compare --test batch
 ./scripts/verify-tenkei.sh
 ```
 
@@ -132,5 +159,7 @@ cargo test --locked --test review --test search --test removal
 | [検索](specs/search.qnt) | 該当行数、現在位置、ページ番号、前後移動、検索語変更時のリセット |
 | [候補の選択](specs/review.qnt) | 選択 ID と出力可否、候補追加、範囲外操作、文書を開き直した後の状態 |
 | [除去後検査](specs/removal.qnt) | サンプル PDF の保存成否、指定位置の再検査、上書き拒否、原本の保持 |
+| [文書比較](specs/compare.qnt) | ページ対応、行の追加・削除、画像と印影の変更 |
+| [一括処理](specs/batch.qnt) | 次の入力位置、失敗や中断を含むファイル別のレポート状態 |
 
 各仕様は固定した操作列を対象にします。モデルによる検出漏れや OCR の精度は、この一致だけでは評価できません。

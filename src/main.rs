@@ -1,3 +1,5 @@
+mod workspace;
+use workspace::{Comparison, Jobs, View, Work};
 mod icons;
 mod search;
 use folium::{Redactions, search::Search};
@@ -28,6 +30,10 @@ struct Batch {
 }
 #[derive(Default)]
 struct Folium {
+    view: View,
+    jobs: Jobs,
+    comparison: Option<Comparison>,
+    receipt: Option<(PathBuf, pdf::RemovalReport)>,
     book: Option<Book>,
     review: Redactions,
     input: Option<Entity<SearchInput>>,
@@ -53,6 +59,7 @@ struct Folium {
 
 #[derive(Clone, Copy)]
 enum Action {
+    Work(Work),
     Open,
     Save,
     Turn(usize),
@@ -124,6 +131,7 @@ impl Folium {
                 .detach();
                 *app = Self {
                     input: Some(input),
+                    jobs: std::mem::take(&mut app.jobs),
                     thumbnails: vec![None; book.pages().len()],
                     review: Redactions::new(&book),
                     book: Some(book),
@@ -264,6 +272,10 @@ impl Folium {
         }
         self.notice = None;
         cx.notify();
+        if let Action::Work(work) = action {
+            self.workspace(work, cx);
+            return;
+        }
         if matches!(action, Action::Open) {
             let result = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
@@ -290,7 +302,7 @@ impl Folium {
         let page = &book.pages()[p];
         let text = book.text(p).unwrap();
         match action {
-            Action::Open | Action::Dismiss | Action::Stop => (),
+            Action::Work(_) | Action::Open | Action::Dismiss | Action::Stop => (),
             Action::Tools => self.hide_tools = !self.hide_tools,
             Action::Sidebar => {
                 self.hide_pages = !self.hide_pages;
@@ -416,19 +428,33 @@ impl Folium {
                                 cx,
                                 move || {
                                     if let Some(hits) = masks {
-                                        let report = pdf::save_masks(
-                                            &input.document().source, &path, &hits,
+                                        let report = pdf::save_with_report(
+                                            &input.document().source,
+                                            &path,
+                                            &hits,
                                         )?;
-                                        Ok(format!(
-                                            "検査済み　{} ページの文字層・注釈なし、{} か所の黒塗りを確認　{}",
-                                            report.pages, report.masks, path.display()
-                                        ))
+                                        Ok((path, Some(report)))
                                     } else {
                                         input.save_translation(&path, lang)?;
-                                        Ok(format!("保存しました　{}", path.display()))
+                                        Ok((path, None))
                                     }
                                 },
-                                |app, message, _| app.notice = Some(Ok(message)),
+                                |app, (path, report), _| {
+                                    let message = if let Some(report) = report {
+                                        let check = report.inspection();
+                                        let summary = format!(
+                                            "検査済み　{} ページ・黒塗り {} か所　{}",
+                                            check.pages,
+                                            check.masks,
+                                            path.display()
+                                        );
+                                        app.receipt = Some((path, report));
+                                        summary
+                                    } else {
+                                        format!("保存しました　{}", path.display())
+                                    };
+                                    app.notice = Some(Ok(message));
+                                },
                             )
                         });
                     }
@@ -440,7 +466,10 @@ impl Folium {
 }
 
 fn main() {
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    let paths = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
     Application::new().with_assets(icons::Icons).run(move |cx| {
         search::install(cx);
         cx.on_window_closed(|cx| cx.quit()).detach();
@@ -464,6 +493,24 @@ fn main() {
                     cx.observe_keystrokes(|app: &mut Folium, event, window, cx| {
                         let key = &event.keystroke;
                         let command = key.modifiers.platform;
+                        if app.view != View::Reader
+                            && !(command && matches!(key.key.as_str(), "q" | "w"))
+                        {
+                            let work = match (app.view, key.key.as_str()) {
+                                (_, "escape") => Work::Back,
+                                (View::Compare, "left" | "right") => {
+                                    let Some(pair) = &app.comparison else { return };
+                                    Work::Change(if key.key.as_str() == "left" {
+                                        pair.index.saturating_sub(1)
+                                    } else {
+                                        pair.index + 1
+                                    })
+                                }
+                                _ => return,
+                            };
+                            app.act(Action::Work(work), cx);
+                            return;
+                        }
                         if command
                             && key.key.as_str() == "f"
                             && app.busy.is_none()
@@ -521,7 +568,9 @@ fn main() {
                     })
                     .detach();
                     let mut app = Folium::default();
-                    if let Some(p) = path {
+                    if paths.len() > 1 {
+                        app.choose_files(paths, cx);
+                    } else if let Some(p) = paths.into_iter().next() {
                         app.open(p, cx)
                     }
                     app

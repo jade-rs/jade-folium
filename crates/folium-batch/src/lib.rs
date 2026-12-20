@@ -73,6 +73,11 @@ impl Queue {
 
     /// Write an anonymous snapshot with one-based file numbers, including unfinished files.
     pub fn save_report(&self, path: &Path) -> Result<()> {
+        anyhow::ensure!(
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json")),
+            "レポートの拡張子は .json にしてください"
+        );
         let files = (0..self.files.len())
             .map(|i| {
                 let mut entry = match self.results.get(i) {

@@ -1,3 +1,4 @@
+mod tasks;
 use super::*;
 use icons::icon;
 use std::time::Duration;
@@ -133,7 +134,20 @@ impl Folium {
             .bg(white())
             .border_b_1()
             .border_color(rgb(LINE));
-        if let Some(book) = &self.book {
+        if self.view != View::Reader {
+            bar = bar
+                .child(
+                    self.control("back", "", Action::Work(Work::Back), true, cx)
+                        .child(icon("prev"))
+                        .child("戻る"),
+                )
+                .child(separator())
+                .child(heading(if self.view == View::Compare {
+                    "文書比較"
+                } else {
+                    "一括処理"
+                }));
+        } else if let Some(book) = &self.book {
             let doc = book.document();
             bar = bar
                 .child(
@@ -175,7 +189,11 @@ impl Folium {
                             .cursor_pointer()
                             .px_2()
                             .child(if b.stop {
-                                "このページで停止"
+                                if self.view == View::Files {
+                                    "このファイルで停止"
+                                } else {
+                                    "このページで停止"
+                                }
                             } else {
                                 "停止"
                             })
@@ -190,6 +208,21 @@ impl Folium {
                     .child(icon("lock").size(px(14.)).text_color(rgb(MUTED)))
                     .child(muted("ローカル処理")),
             )
+        }
+        if self.view != View::Reader {
+            return bar;
+        }
+        if self.busy.is_none() {
+            if self.book.is_some() {
+                bar = bar.child(self.control(
+                    "compare",
+                    "文書比較",
+                    Action::Work(Work::Compare),
+                    true,
+                    cx,
+                ));
+            }
+            bar = bar.child(self.control("files", "一括処理", Action::Work(Work::Files), true, cx));
         }
         if self.book.is_some() {
             bar = bar
@@ -895,7 +928,16 @@ impl Folium {
                         .gap_3()
                         .child(heading(format!("選択中　{n} 件")))
                         .child(muted(warning))
-                        .child(save),
+                        .child(save)
+                        .when(self.receipt.is_some(), |el| {
+                            el.child(self.control(
+                                "receipt",
+                                "前回の検査レポートを保存",
+                                Action::Work(Work::Receipt),
+                                true,
+                                cx,
+                            ))
+                        }),
                 );
             }
         }
@@ -951,8 +993,14 @@ impl Render for Folium {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
-                if let [path] = paths.paths() {
-                    app.open(path.clone(), cx)
+                if app.busy.is_some() {
+                    return;
+                }
+                match paths.paths() {
+                    [] => (),
+                    [path] if app.view == View::Compare => app.compare(path.clone(), cx),
+                    [path] if app.view == View::Reader => app.open(path.clone(), cx),
+                    files => app.choose_files(files.to_vec(), cx),
                 }
             }))
             .child(self.header(cx));
@@ -971,6 +1019,12 @@ impl Render for Folium {
                     .child(div().flex_1().child(label.clone()))
                     .child(self.tool("close", Action::Dismiss, true, cx)),
             );
+        }
+        if self.view == View::Files {
+            return root.child(self.files_view(cx));
+        }
+        if self.view == View::Compare {
+            return root.child(self.compare_view(cx));
         }
         if let Some(book) = &self.book {
             let doc = book.document();
