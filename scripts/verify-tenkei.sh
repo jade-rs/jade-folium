@@ -8,13 +8,13 @@ quint test specs/compare.qnt --match='^compareTest$' --seed=1 --out-itf=specs/co
 quint test specs/batch.qnt --match='^batchTest$' --seed=1 --out-itf=specs/batch.itf.json
 quint test specs/compare_scan.qnt --match='^scanTest$' --seed=1 --out-itf=specs/compare_scan.itf.json
 quint test specs/volume.qnt --match='^volumeTest$' --seed=1 --out-itf=specs/volume.itf.json
-for suite in cli edit license deploy; do
+for suite in cli edit license deploy sdk mcp runner; do
   quint test "specs/$suite.qnt" --match="^${suite}Test$" --seed=1 --out-itf="specs/$suite.itf.json"
 done
 # Drop only volatile generator metadata so a second run leaves the checkout clean.
 node <<'JS'
 const fs = require("node:fs");
-for (const name of ["review", "search", "removal", "compare", "batch", "compare_scan", "volume", "cli", "edit", "license", "deploy"]) {
+for (const name of ["review", "search", "removal", "compare", "batch", "compare_scan", "volume", "cli", "edit", "license", "deploy", "sdk", "mcp", "runner"]) {
   const path = `specs/${name}.itf.json`;
   const trace = JSON.parse(fs.readFileSync(path, "utf8"));
   delete trace["#meta"].timestamp;
@@ -23,7 +23,7 @@ for (const name of ["review", "search", "removal", "compare", "batch", "compare_
 }
 JS
 cargo test --locked --test review --test search --test removal --test compare --test batch
-cargo test --locked -p folium-edit -p folium-license -p folium-cli
+cargo test --locked -p folium-edit -p folium-license -p folium-cli -p folium-sdk -p folium-run -p folium-mcp
 if [ "${1:-}" = "--full" ]; then
   scripts/verify-package.sh
   cargo test --locked --test compare_scan --test volume -- --ignored --test-threads=1
