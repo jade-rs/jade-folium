@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 pub(super) enum View {
     #[default]
     Reader,
+    Edit,
     Compare,
     Files,
 }

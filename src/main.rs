@@ -13,6 +13,7 @@ use folium::{
 };
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
+use ui::edit::{Draft, Edit};
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Tab {
@@ -32,6 +33,7 @@ struct Batch {
 struct Folium {
     view: View,
     jobs: Jobs,
+    draft: Option<Draft>,
     comparison: Option<Comparison>,
     receipt: Option<(PathBuf, pdf::RemovalReport)>,
     book: Option<Book>,
@@ -60,6 +62,7 @@ struct Folium {
 #[derive(Clone, Copy)]
 enum Action {
     Work(Work),
+    Edit(Edit),
     Open,
     Save,
     Turn(usize),
@@ -272,6 +275,10 @@ impl Folium {
         }
         self.notice = None;
         cx.notify();
+        if let Action::Edit(edit) = action {
+            self.edit(edit, cx);
+            return;
+        }
         if let Action::Work(work) = action {
             self.workspace(work, cx);
             return;
@@ -302,7 +309,7 @@ impl Folium {
         let page = &book.pages()[p];
         let text = book.text(p).unwrap();
         match action {
-            Action::Work(_) | Action::Open | Action::Dismiss | Action::Stop => (),
+            Action::Edit(_) | Action::Work(_) | Action::Open | Action::Dismiss | Action::Stop => (),
             Action::Tools => self.hide_tools = !self.hide_tools,
             Action::Sidebar => {
                 self.hide_pages = !self.hide_pages;
@@ -496,6 +503,17 @@ fn main() {
                         if app.view != View::Reader
                             && !(command && matches!(key.key.as_str(), "q" | "w"))
                         {
+                            if app.view == View::Edit && command && key.key.as_str() == "z" {
+                                app.act(
+                                    Action::Edit(if key.modifiers.shift {
+                                        Edit::Redo
+                                    } else {
+                                        Edit::Undo
+                                    }),
+                                    cx,
+                                );
+                                return;
+                            }
                             let work = match (app.view, key.key.as_str()) {
                                 (_, "escape") => Work::Back,
                                 (View::Compare, "left" | "right") => {

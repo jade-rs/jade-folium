@@ -1,3 +1,4 @@
+pub(crate) mod edit;
 mod tasks;
 use super::*;
 use icons::icon;
@@ -142,7 +143,9 @@ impl Folium {
                         .child("戻る"),
                 )
                 .child(separator())
-                .child(heading(if self.view == View::Compare {
+                .child(heading(if self.view == View::Edit {
+                    "ページ編集"
+                } else if self.view == View::Compare {
                     "文書比較"
                 } else {
                     "一括処理"
@@ -214,6 +217,13 @@ impl Folium {
         }
         if self.busy.is_none() {
             if self.book.is_some() {
+                bar = bar.child(self.control(
+                    "edit",
+                    "ページ編集",
+                    Action::Edit(Edit::Open),
+                    true,
+                    cx,
+                ));
                 bar = bar.child(self.control(
                     "compare",
                     "文書比較",
@@ -998,6 +1008,7 @@ impl Render for Folium {
                 }
                 match paths.paths() {
                     [] => (),
+                    _ if app.view == View::Edit => return,
                     [path] if app.view == View::Compare => app.compare(path.clone(), cx),
                     [path] if app.view == View::Reader => app.open(path.clone(), cx),
                     files => app.choose_files(files.to_vec(), cx),
@@ -1019,6 +1030,9 @@ impl Render for Folium {
                     .child(div().flex_1().child(label.clone()))
                     .child(self.tool("close", Action::Dismiss, true, cx)),
             );
+        }
+        if self.view == View::Edit {
+            return root.child(self.edit_view(cx));
         }
         if self.view == View::Files {
             return root.child(self.files_view(cx));

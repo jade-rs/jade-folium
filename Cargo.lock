@@ -2532,6 +2532,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "folium",
+ "folium-edit",
  "gpui",
  "serde",
  "serde_json",
