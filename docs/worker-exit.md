@@ -30,3 +30,5 @@
 cargo test --locked -p folium-translate -- --include-ignored --test-threads=1
 python3 -B scripts/test_soak.py
 ```
+
+修正後の実モデルによる連続処理については [1 時間試験の結果](soak.md) を参照。
