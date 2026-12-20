@@ -1,6 +1,8 @@
 """Repeat the scan round trip and sample RSS on macOS. See docs/soak.md."""
 import argparse
 import csv
+from contextlib import contextmanager
+import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -24,11 +26,42 @@ def sample(worker, samples):
         time.sleep(0.5)
 
 
+def stage_worker(source, folder):
+    # A live executable can fault on its own code after a removable build
+    # volume disappears. Keep the supervisor on the startup volume.
+    binary = folder / "soak"
+    shutil.copyfile(source, binary)
+    binary.chmod(0o700)
+    return binary
+
+
+@contextmanager
+def gpu_recording(sampler, output):
+    if sampler is None:
+        yield
+        return
+    path = output / "gpu.csv"
+    with path.open("xb") as stream, subprocess.Popen([sampler], stdout=stream) as gpu:
+        try:
+            # Include a baseline and sample the return to idle.
+            time.sleep(10)
+            if gpu.poll() is not None or not path.stat().st_size:
+                raise RuntimeError("GPU sampler failed to start")
+            yield
+            time.sleep(10)
+            if gpu.poll() is not None:
+                raise RuntimeError("GPU sampler stopped early")
+        finally:
+            gpu.terminate()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory for logs")
     parser.add_argument("--seconds", type=int, default=1800)
+    parser.add_argument("--gpu-sampler", type=Path, help="compiled scripts/gpu-sample.c")
     args = parser.parse_args()
+    sampler = args.gpu_sampler.resolve(strict=True) if args.gpu_sampler else None
     if args.seconds < 1:
         parser.error("--seconds must be positive")
     output = args.output.resolve()
@@ -36,17 +69,19 @@ def main():
     os.chdir(Path(__file__).resolve().parents[1])
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "folium",
                     "--example", "soak"], check=True)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         folder = Path(tmp)
+        binary = stage_worker("target/release/examples/soak", folder)
         pdf = folder / "scan.pdf"
         subprocess.run(["swiftc", "-O", "scripts/scan-memory.swift",
                         "-o", folder / "create"], check=True)
         subprocess.run([folder / "create", pdf], check=True)
         print("bytes per PDF", pdf.stat().st_size, flush=True)
-        with (output / "iterations.log").open("x") as log, \
+        with gpu_recording(sampler, output), \
+                (output / "iterations.log").open("x") as log, \
                 (output / "samples.csv").open("x", newline="") as samples:
-            cmd = ["target/release/examples/soak", pdf, str(args.seconds), output / "stop"]
-            with subprocess.Popen(cmd, stdout=log) as worker:
+            cmd = [binary, pdf, str(args.seconds), output / "stop"]
+            with subprocess.Popen(cmd, stdout=log, cwd=folder) as worker:
                 print("pid", worker.pid, flush=True)
                 try:
                     sample(worker, samples)

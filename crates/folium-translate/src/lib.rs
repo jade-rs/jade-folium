@@ -172,10 +172,7 @@ fn exchange(child: &mut Child, mut prompt: &[u8]) -> Result<String> {
                         if matches!(
                             e.kind(),
                             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        ()
-                    }
+                        ) => {}
                     Err(e) => return Err(e.into()),
                 }
             }
