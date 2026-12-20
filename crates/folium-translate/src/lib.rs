@@ -18,6 +18,9 @@ pub struct Translator {
 
 impl Default for Translator {
     fn default() -> Self {
+        if option_env!("FOLIUM_DISTRIBUTION").is_some() {
+            return Self::new("/Library/Application Support/Folium/translation");
+        }
         Self::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../translation"))
     }
 }

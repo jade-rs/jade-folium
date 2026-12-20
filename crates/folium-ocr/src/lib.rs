@@ -33,6 +33,9 @@ pub struct Ocr {
 
 impl Default for Ocr {
     fn default() -> Self {
+        if option_env!("FOLIUM_DISTRIBUTION").is_some() {
+            return Self::new("/Library/Application Support/Folium/ocr/runtime");
+        }
         Self::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ocr/runtime"))
     }
 }

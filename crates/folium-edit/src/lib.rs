@@ -107,7 +107,7 @@ impl Editor {
             source.len() <= 50 * 1024 * 1024,
             "50 MiB 以下の PDF を選択してください"
         );
-        let mut child = Command::new(helper())
+        let mut child = Command::new(helper()?)
             .arg(self.history[0].len().to_string())
             .args(self.pages().iter().map(usize::to_string))
             .stdin(Stdio::piped())
@@ -127,14 +127,9 @@ impl Editor {
     }
 }
 
-fn helper() -> PathBuf {
-    std::env::var_os("FOLIUM_EDIT_HELPER")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .map(|p| p.with_file_name("folium-edit-pdf"))
-                .filter(|p| p.is_file())
-        })
-        .unwrap_or_else(|| env!("EDIT_HELPER").into())
+fn helper() -> Result<PathBuf> {
+    if option_env!("FOLIUM_DISTRIBUTION").is_some() {
+        return Ok(std::env::current_exe()?.with_file_name("folium-edit-pdf"));
+    }
+    Ok(env!("EDIT_HELPER").into())
 }

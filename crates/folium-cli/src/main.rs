@@ -26,7 +26,10 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         ("--version", []) => {
-            println!("folium {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "folium {}",
+                option_env!("FOLIUM_PACKAGE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+            );
             return Ok(ExitCode::SUCCESS);
         }
         ("license", [op, params @ ..]) => {

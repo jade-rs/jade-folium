@@ -35,7 +35,12 @@ pub struct Document {
 }
 
 fn run(bytes: &[u8], args: &[&str]) -> Result<Vec<u8>> {
-    process(Command::new(env!("PDF_HELPER")).args(args), bytes)
+    let helper = if option_env!("FOLIUM_DISTRIBUTION").is_some() {
+        std::env::current_exe()?.with_file_name("folium-pdf")
+    } else {
+        PathBuf::from(env!("PDF_HELPER"))
+    };
+    process(Command::new(helper).args(args), bytes)
 }
 fn process(command: &mut Command, bytes: &[u8]) -> Result<Vec<u8>> {
     let mut child = command
