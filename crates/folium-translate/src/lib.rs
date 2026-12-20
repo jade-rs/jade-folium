@@ -108,14 +108,33 @@ impl Translator {
         let prompt = format!(
             "Translate the following text into {language}. Note that you should only output the translated result without any additional explanation:\n\n{text}"
         );
+        // Reserve half for generation, allowing a byte per token plus template overhead.
+        let mut context = initial_context(prompt.len());
+        loop {
+            let result = self.complete(&prompt, context)?;
+            if let Some(translation) = result.trim_end().strip_suffix(" [end of text]") {
+                let translation = translation.trim();
+                ensure!(!translation.is_empty(), "翻訳結果が空です");
+                return Ok(translation.to_owned());
+            }
+            ensure!(context < MAX_CONTEXT, "翻訳が途中で終了しました");
+            context *= 2;
+        }
+    }
+
+    fn complete(&self, prompt: &str, context: usize) -> Result<String> {
         let mut child = Command::new(self.root.join("llama-completion"))
             .env_clear()
             .arg("--model")
-            .arg(model)
+            .arg(self.root.join("Hy-MT3-1.8B-Q4_K_M.gguf"))
             .args(["--file", "/dev/stdin", "--no-escape"])
             .args(["--jinja", "--single-turn", "--no-display-prompt"])
             .args(["--offline", "--no-warmup"])
-            .args(["--temp", "0", "--ctx-size", "16384", "--predict", "8192"])
+            .args(["--temp", "0", "-b", "128", "-ub", "128"])
+            .arg("--ctx-size")
+            .arg(context.to_string())
+            .arg("--predict")
+            .arg((context / 2).to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -125,20 +144,29 @@ impl Translator {
         let output = child.wait_with_output()?;
         ensure!(output.status.success(), "Hy-MT3 で翻訳できませんでした");
         sent?;
-        let result = String::from_utf8(output.stdout)?;
-        let translation = result
-            .trim_end()
-            .strip_suffix(" [end of text]")
-            .context("翻訳が途中で終了しました")?
-            .trim();
-        ensure!(!translation.is_empty(), "翻訳結果が空です");
-        Ok(translation.to_owned())
+        Ok(String::from_utf8(output.stdout)?)
     }
+}
+
+const MAX_CONTEXT: usize = 16384;
+
+fn initial_context(bytes: usize) -> usize {
+    ((bytes.min(8192) + 128) * 2)
+        .next_power_of_two()
+        .clamp(1024, MAX_CONTEXT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_scales_with_prompt_and_stays_bounded() {
+        assert_eq!(initial_context(384), 1024);
+        assert_eq!(initial_context(385), 2048);
+        assert_eq!(initial_context(1800), 4096);
+        assert_eq!(initial_context(usize::MAX), MAX_CONTEXT);
+    }
 
     fn page(text: &str) -> Vec<Line> {
         text.lines()
