@@ -1535,6 +1535,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "folium-sdk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "folium",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tenkei",
+]
+
+[[package]]
 name = "folium-translate"
 version = "0.1.0"
 dependencies = [

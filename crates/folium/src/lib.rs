@@ -98,13 +98,17 @@ impl Book {
         Self::with_engines(path, Engines::default())
     }
     pub fn with_engines(path: impl AsRef<Path>, engines: Engines) -> Result<Self> {
-        let pdf = Arc::new(pdf::Document::open(path)?);
+        Ok(Self::from_document(pdf::Document::open(path)?, engines))
+    }
+
+    pub fn from_document(document: pdf::Document, engines: Engines) -> Self {
+        let pdf = Arc::new(document);
         let pages = vec![Page::default(); pdf.index.pages];
-        Ok(Self {
+        Self {
             pdf,
             engines: Arc::new(engines),
             pages,
-        })
+        }
     }
     pub fn document(&self) -> &pdf::Document {
         &self.pdf

@@ -31,7 +31,17 @@ pub fn process_file(
     index: usize,
     directory: Option<&Path>,
 ) -> Result<Outcome> {
-    let mut book = Book::open(input)?;
+    process_book(Book::open(input)?, task, index, directory)
+}
+
+/// Process an authorized document snapshot without reopening its source path.
+pub fn process_book(
+    mut book: Book,
+    task: Task,
+    index: usize,
+    directory: Option<&Path>,
+) -> Result<Outcome> {
+    let input = &book.document().path;
     let pages = book.pages().len();
     let Some(name) = output_name(input, task, index) else {
         let pdf = &book.document().index;

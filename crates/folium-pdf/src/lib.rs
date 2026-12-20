@@ -60,16 +60,33 @@ fn process(command: &mut Command, bytes: &[u8]) -> Result<Vec<u8>> {
 }
 impl Document {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        const LIMIT: u64 = 50 * 1024 * 1024;
         let path = std::path::absolute(path)?;
-        let file = File::open(&path)?;
+        let bytes = Self::read_source(File::open(&path)?)?;
+        Self::from_bytes(path, bytes)
+    }
+
+    const LIMIT: u64 = 50 * 1024 * 1024;
+
+    /// Read one bounded snapshot from an already authorized file handle.
+    pub fn read_source(file: File) -> Result<Vec<u8>> {
         ensure!(file.metadata()?.is_file(), "PDF ファイルを選択してください");
         let mut bytes = Vec::new();
-        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        file.take(Self::LIMIT + 1).read_to_end(&mut bytes)?;
+        Self::check_size(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn check_size(bytes: &[u8]) -> Result<()> {
         ensure!(
-            bytes.len() as u64 <= LIMIT,
+            bytes.len() as u64 <= Self::LIMIT,
             "50 MiB 以下の PDF を選択してください"
         );
+        Ok(())
+    }
+
+    /// The path labels the document. All PDF operations use this snapshot.
+    pub fn from_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<Self> {
+        Self::check_size(&bytes)?;
         let index: Index = serde_json::from_slice(&run(&bytes, &["inspect"])?)?;
         Ok(Self {
             path,
