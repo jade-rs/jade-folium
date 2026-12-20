@@ -38,3 +38,5 @@ python3 scripts/gpu-memory.py 2400 > /tmp/folium-gpu.csv
 python3 scripts/soak.py /tmp/folium-soak --seconds 1800
 python3 scripts/soak-gpu-summary.py /tmp/folium-soak /tmp/folium-gpu.csv
 ```
+
+[連続スキャン試験の記録](soak.md) に、各回の処理件数、GPU の測定範囲、子プロセスの終了確認と中断理由をまとめています。
