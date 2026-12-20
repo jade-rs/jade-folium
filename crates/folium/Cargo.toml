@@ -13,3 +13,6 @@ folium-extract = { path = "../folium-extract" }
 folium-compare = { path = "../folium-compare" }
 folium-batch = { path = "../folium-batch" }
 tempfile = "3"
+
+[dev-dependencies]
+libc = "0.2"

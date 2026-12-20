@@ -1433,6 +1433,7 @@ dependencies = [
  "folium-ocr",
  "folium-pdf",
  "folium-translate",
+ "libc",
  "tempfile",
 ]
 
