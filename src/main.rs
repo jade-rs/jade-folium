@@ -1,10 +1,13 @@
 mod icons;
+mod search;
+use folium::{Redactions, search::Search};
+use search::SearchInput;
 
 mod ui;
 use folium::{
     Book, Language, Operation,
     extract::Field,
-    pdf::{self, Document, Review},
+    pdf::{self, Document},
 };
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
@@ -26,7 +29,11 @@ struct Batch {
 #[derive(Default)]
 struct Folium {
     book: Option<Book>,
-    review: Review,
+    review: Redactions,
+    input: Option<Entity<SearchInput>>,
+    query: String,
+    matches: Search,
+
     batch: Option<Batch>,
     thumbnails: Vec<Option<Arc<Image>>>,
     page: usize,
@@ -51,6 +58,11 @@ enum Action {
     Turn(usize),
     Toggle(usize),
     Extract,
+    Suggest,
+    AddMatches,
+    ClearSearch,
+    Match(usize),
+    Next(bool),
     OcrAll,
     TranslateAll,
     SaveTranslation,
@@ -101,9 +113,19 @@ impl Folium {
             cx,
             move || Book::open(path),
             |app, book, cx| {
+                let input = cx.new(SearchInput::new);
+                cx.observe(&input, |app, input, cx| {
+                    let query = input.read(cx).query().to_owned();
+                    if query != app.query {
+                        app.query = query;
+                        app.refresh_search(cx);
+                    }
+                })
+                .detach();
                 *app = Self {
+                    input: Some(input),
                     thumbnails: vec![None; book.pages().len()],
-                    review: Review::new(book.document().index.hits.len()),
+                    review: Redactions::new(&book),
                     book: Some(book),
                     english: true,
                     ..Default::default()
@@ -151,6 +173,16 @@ impl Folium {
             move || pdf::page_image(&source, page),
             |app, png, _| app.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
         );
+    }
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        let Some(book) = &self.book else { return };
+        self.matches.reset(book.find(&self.query));
+        cx.notify();
+    }
+    fn jump_to_match(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.matches.current() {
+            self.show(self.matches.hits()[i].page, cx);
+        }
     }
     fn language(&self) -> Language {
         if self.english {
@@ -208,6 +240,7 @@ impl Folium {
                         }
                         app.busy = None;
                         app.batch = None;
+                        app.refresh_search(cx);
                         false
                     })
                     .unwrap_or(false);
@@ -274,12 +307,13 @@ impl Folium {
             Action::Turn(page) => self.show(page, cx),
             Action::Toggle(i) => {
                 self.review.toggle(i);
-                let page = doc.index.hits[i].page;
+                let page = self.review.hits()[i].page;
                 self.show(page, cx);
             }
             Action::Source(use_ocr) => {
                 if page.uses_ocr() != use_ocr && book.use_ocr(p, use_ocr).is_ok() {
                     self.fields = None;
+                    self.refresh_search(cx);
                 }
             }
             Action::Copy => {
@@ -301,6 +335,51 @@ impl Folium {
                 matches!(action, Action::TranslateAll),
                 cx,
             ),
+            Action::Match(i) => {
+                self.matches.select(i);
+                self.jump_to_match(cx);
+            }
+            Action::Next(forward) => {
+                if let Some(i) = self.matches.current()
+                    && self.matches.hits()[i].page != self.page
+                {
+                    self.jump_to_match(cx);
+                    return;
+                }
+                if forward {
+                    self.matches.next_match()
+                } else {
+                    self.matches.previous_match()
+                }
+                self.jump_to_match(cx);
+            }
+            Action::ClearSearch => {
+                self.input
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| input.clear(cx));
+            }
+            Action::AddMatches => {
+                let count = self.review.add(self.matches.hits().iter().cloned());
+                self.act(Action::Tab(Tab::Redact), cx);
+                self.notice = Some(Ok(format!(
+                    "検索結果から {count} 行を追加しました。消す行を選択してください。"
+                )));
+            }
+            Action::Suggest => {
+                let input = book.clone();
+                self.job(
+                    "Ruri で墨消し候補を検出中",
+                    cx,
+                    move || input.suggest_redactions(),
+                    |app, hits, _| {
+                        let count = app.review.add(hits);
+                        app.notice = Some(Ok(format!(
+                            "新しい候補は {count} 行です。消す行を選択してください。"
+                        )));
+                    },
+                );
+            }
             Action::Extract => {
                 let input = book.clone();
                 self.job(
@@ -311,9 +390,9 @@ impl Folium {
                 );
             }
             Action::Save | Action::SaveTranslation => {
-                let ids = self.review.export();
+                let masks = self.review.export();
                 let translated = matches!(action, Action::SaveTranslation);
-                if translated == ids.is_some() {
+                if translated == masks.is_some() {
                     return;
                 }
                 let input = book.clone();
@@ -336,17 +415,20 @@ impl Folium {
                                 "PDF を保存中",
                                 cx,
                                 move || {
-                                    if let Some(ids) = ids {
-                                        pdf::save(&input.document().source, &path, &ids)?;
+                                    if let Some(hits) = masks {
+                                        let report = pdf::save_masks(
+                                            &input.document().source, &path, &hits,
+                                        )?;
+                                        Ok(format!(
+                                            "検査済み　{} ページの文字層・注釈なし、{} か所の黒塗りを確認　{}",
+                                            report.pages, report.masks, path.display()
+                                        ))
                                     } else {
                                         input.save_translation(&path, lang)?;
+                                        Ok(format!("保存しました　{}", path.display()))
                                     }
-                                    Ok(path)
                                 },
-                                |app, path, _| {
-                                    app.notice =
-                                        Some(Ok(format!("保存しました　{}", path.display())))
-                                },
+                                |app, message, _| app.notice = Some(Ok(message)),
                             )
                         });
                     }
@@ -360,6 +442,7 @@ impl Folium {
 fn main() {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     Application::new().with_assets(icons::Icons).run(move |cx| {
+        search::install(cx);
         cx.on_window_closed(|cx| cx.quit()).detach();
         cx.open_window(
             WindowOptions {
@@ -381,6 +464,33 @@ fn main() {
                     cx.observe_keystrokes(|app: &mut Folium, event, window, cx| {
                         let key = &event.keystroke;
                         let command = key.modifiers.platform;
+                        if command
+                            && key.key.as_str() == "f"
+                            && app.busy.is_none()
+                            && let Some(input) = app.input.clone()
+                        {
+                            app.act(Action::Tab(Tab::Text), cx);
+                            window.focus(&input.focus_handle(cx));
+                            return;
+                        }
+                        if let Some(input) = &app.input
+                            && app.tab == Tab::Text
+                            && !app.hide_tools
+                            && input.focus_handle(cx).is_focused(window)
+                        {
+                            match key.key.as_str() {
+                                "left" | "right" => return,
+                                "escape" => {
+                                    window.blur();
+                                    return;
+                                }
+                                "enter" if !input.read(cx).composing() => {
+                                    app.act(Action::Next(!key.modifiers.shift), cx);
+                                    return;
+                                }
+                                _ => (),
+                            }
+                        }
                         let action = match (command, key.key.as_str()) {
                             (true, "q") => {
                                 cx.quit();

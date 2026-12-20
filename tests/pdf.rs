@@ -153,3 +153,49 @@ fn resume_translation_and_export_scans() -> Result<()> {
     assert!(result.index.texts[1].contains("2027"));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires extraction/setup.sh and ocr/setup.sh"]
+fn inspect_ruri_and_ocr_redactions() -> Result<()> {
+    use folium::{
+        Book, Redactions,
+        pdf::{inspect_masks, save_masks},
+    };
+    let dir = tempfile::tempdir()?;
+    let doc = sample(dir.path())?;
+    let book = Book::open(&doc.path)?;
+    let mut review = Redactions::new(&book);
+    review.toggle(1);
+    let hits = book.suggest_redactions()?;
+    assert_eq!(review.add(hits.clone()), 4);
+    assert_eq!(review.add(hits), 0);
+    assert_eq!(review.export().unwrap(), vec![doc.index.hits[1].clone()]);
+    let id = review
+        .hits()
+        .iter()
+        .position(|h| h.text.contains("株式会社青葉"))
+        .unwrap();
+    review.toggle(id);
+    let selected = review.export().unwrap();
+    let copy = dir.path().join("private.pdf");
+    let report = save_masks(&doc.source, &copy, &selected)?;
+    assert_eq!(report.pages, 2);
+    assert_eq!(report.masks, 2);
+    let mut scan = Book::open(copy)?;
+    assert_eq!(inspect_masks(&scan.document().source, &selected)?, report);
+    assert!(scan.find("契約").is_empty());
+    scan.ocr_all()?;
+    assert!(scan.find("青葉").is_empty());
+    assert!(scan.find("billing").is_empty());
+    assert_eq!(scan.find("120,000").len(), 1);
+    let suggestions = scan.suggest_redactions()?;
+    assert!(suggestions.iter().any(|hit| hit.text.contains("120,000")));
+    assert!(suggestions.iter().any(|hit| hit.text.contains("contact")));
+    let copy = dir.path().join("second.pdf");
+    save_masks(&scan.document().source, &copy, &suggestions)?;
+    assert_eq!(
+        inspect_masks(&std::fs::read(copy)?, &suggestions)?.masks,
+        suggestions.len()
+    );
+    Ok(())
+}

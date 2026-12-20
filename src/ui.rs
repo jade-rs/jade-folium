@@ -241,9 +241,33 @@ impl Folium {
                 .when(small, |el| el.child(icon("page").text_color(rgb(LINE))));
         };
         paper = paper.child(img(image).absolute().inset_0().size_full());
-        for (id, hit) in doc
-            .index
-            .hits
+        if !small && self.tab == Tab::Text && !self.hide_tools {
+            for (i, hit) in self
+                .matches
+                .hits()
+                .iter()
+                .enumerate()
+                .filter(|(_, hit)| hit.page == page)
+            {
+                let [[x, y], [width, height]] = hit.bounds;
+                paper = paper.child(
+                    div()
+                        .absolute()
+                        .left(px(x * scale))
+                        .top(px((h - y - height) * scale))
+                        .w(px(width * scale))
+                        .h(px(height * scale))
+                        .bg(rgba(if Some(i) == self.matches.current() {
+                            0xffb02080
+                        } else {
+                            0xffde5945
+                        })),
+                );
+            }
+        }
+        for (id, hit) in self
+            .review
+            .hits()
             .iter()
             .enumerate()
             .filter(|(_, hit)| hit.page == page)
@@ -459,7 +483,7 @@ impl Folium {
                 .child("このページを OCR")
         };
         let mut content = panel();
-        if self.tab != Tab::Redact && self.review.export().is_some() {
+        if self.tab != Tab::Redact && self.review.selected_count() > 0 {
             content = content.child(
                 div()
                     .text_size(px(12.))
@@ -471,6 +495,110 @@ impl Folium {
         }
         let mut footer = None;
         match self.tab {
+            Tab::Text if !self.query.trim().is_empty() => {
+                let hits = self.matches.hits();
+                let current = self.matches.current();
+                let total = hits.len();
+                let missing = (0..doc.index.pages)
+                    .filter(|&i| {
+                        book.text(i).unwrap().trim().is_empty() && !book.pages()[i].has_ocr()
+                    })
+                    .count();
+                content = content.gap_2().child(
+                    row()
+                        .justify_between()
+                        .child(heading(format!(
+                            "{} / {total} 行",
+                            current.map_or(0, |i| i + 1)
+                        )))
+                        .child(
+                            row()
+                                .child(self.control(
+                                    "earlier",
+                                    "前へ",
+                                    Action::Next(false),
+                                    total > 0,
+                                    cx,
+                                ))
+                                .child(self.control(
+                                    "later",
+                                    "次へ",
+                                    Action::Next(true),
+                                    total > 0,
+                                    cx,
+                                )),
+                        ),
+                );
+                if missing > 0 {
+                    content = content
+                        .child(muted(format!(
+                            "文字層のない {missing} ページは OCR が必要です。"
+                        )))
+                        .child(
+                            self.control("search-ocr", "全ページを OCR", Action::OcrAll, true, cx)
+                                .border_1()
+                                .border_color(rgb(LINE)),
+                        );
+                }
+                if total == 0 {
+                    content = content.child(muted("一致する行がありません。"));
+                }
+                const GROUP: usize = 50;
+                let start = current.unwrap_or(0) / GROUP * GROUP;
+                if total > GROUP {
+                    let end = (start + GROUP).min(total);
+                    content = content.child(
+                        row()
+                            .justify_between()
+                            .child(self.control(
+                                "back-group",
+                                "前の一覧",
+                                Action::Match(start.saturating_sub(GROUP)),
+                                start > 0,
+                                cx,
+                            ))
+                            .child(muted(format!("{}〜{end} 行", start + 1)))
+                            .child(self.control(
+                                "next-group",
+                                "次の一覧",
+                                Action::Match(end),
+                                end < total,
+                                cx,
+                            )),
+                    );
+                }
+                for (i, hit) in hits.iter().enumerate().skip(start).take(GROUP) {
+                    let active = Some(i) == current;
+                    content = content.child(
+                        div()
+                            .id(("match", i))
+                            .p_3()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgb(if active { PALE } else { 0xffffff }))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .child(muted(format!("{} ページ", hit.page + 1)))
+                            .child(div().truncate().child(hit.text.clone()))
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.act(Action::Match(i), cx)),
+                            ),
+                    );
+                }
+                if total > 0 {
+                    footer = Some(
+                        panel()
+                            .gap_2()
+                            .child(muted("行全体を候補に追加します。保存前に選択できます。"))
+                            .child(self.primary(
+                                "add-results",
+                                "検索結果を墨消し候補に追加",
+                                Action::AddMatches,
+                                true,
+                                cx,
+                            )),
+                    );
+                }
+            }
             Tab::Text => {
                 content = content.child(row().justify_between().child(heading(page_no)).when(
                     !empty,
@@ -587,7 +715,7 @@ impl Folium {
                             "文字を検出できなかった {untouched} ページは原文のままです。"
                         )));
                     }
-                    let safe = self.review.export().is_none();
+                    let safe = self.review.selected_count() == 0;
                     if !safe {
                         actions =
                             actions.child(muted("墨消しした PDF を開き直して翻訳してください。"));
@@ -706,20 +834,20 @@ impl Folium {
                 }
             }
             Tab::Redact => {
-                let n = self.review.export().map_or(0, |ids| ids.len());
+                let n = self.review.selected_count();
                 content = content
                     .gap_2()
                     .child(
-                        row()
-                            .justify_between()
-                            .child(heading("メールアドレス"))
-                            .child(muted(format!("{} 件", doc.index.hits.len()))),
+                        row().justify_between().child(heading("墨消し候補"))
+                            .child(muted(format!("{} 件", self.review.hits().len()))),
                     )
                     .child(
-                        muted("原本の文字層のみが対象です。OCR 結果と画像内の文字は消せません。")
-                            .mb_2(),
-                    );
-                for (i, hit) in doc.index.hits.iter().enumerate() {
+                        self.control("suggest", "AI で候補を検出", Action::Suggest, true, cx)
+                            .border_1().border_color(rgb(LINE)),
+                    )
+                    .child(muted("Ruri が会社名・氏名・日付・金額を探します。画像のページは先に OCR してください。"))
+                    .child(muted("AI と検索の候補は行全体が対象です。黄色の範囲を確認して選択してください。").mb_2());
+                for (i, hit) in self.review.hits().iter().enumerate() {
                     let checked = self.review.selected(i);
                     content = content.child(
                         row()
@@ -761,8 +889,7 @@ impl Folium {
                     .primary("save", "", Action::Save, n > 0 && self.image.is_some(), cx)
                     .child(icon("save").text_color(white()))
                     .child("別名で PDF を保存");
-                let warning =
-                    "すべてのページを画像化します。保存後は文字の検索・コピーができません。";
+                let warning = "全ページを画像化し、文字層・注釈と選択範囲の黒塗りを検査します。検出漏れは確認できません。";
                 footer = Some(
                     panel()
                         .gap_3()
@@ -781,6 +908,17 @@ impl Folium {
             .border_l_1()
             .border_color(rgb(LINE))
             .child(div().px_3().child(tabs))
+            .when(self.tab == Tab::Text, |el| {
+                el.child(
+                    row()
+                        .mx_5()
+                        .mt_4()
+                        .child(div().flex_1().min_w_0().child(self.input.clone().unwrap()))
+                        .when(!self.query.is_empty(), |el| {
+                            el.child(self.tool("close", Action::ClearSearch, true, cx))
+                        }),
+                )
+            })
             .child(
                 div()
                     .id((

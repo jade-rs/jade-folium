@@ -9,12 +9,15 @@
 //! # Ok(()) }
 //! ```
 use anyhow::{Context, Result, ensure};
+mod redaction;
+pub mod search;
 pub use folium_extract as extract;
 pub use folium_layout as layout;
 pub use folium_ocr as ocr;
 pub use folium_pdf as pdf;
 pub use folium_translate as translate;
 use layout::{Line, plain_text};
+pub use redaction::Redactions;
 use std::{path::Path, sync::Arc};
 pub use translate::Language;
 
@@ -105,6 +108,22 @@ impl Book {
     }
     pub fn pages(&self) -> &[Page] {
         &self.pages
+    }
+    fn positioned_pages(&self) -> impl Iterator<Item = &[Line]> {
+        self.pages
+            .iter()
+            .zip(&self.pdf.index.lines)
+            .map(|(page, native)| {
+                if page.uses_ocr() {
+                    page.ocr_lines().unwrap()
+                } else {
+                    native.as_slice()
+                }
+            })
+    }
+    /// Search the active source of every page. Run OCR first for scanned pages.
+    pub fn find(&self, query: &str) -> Vec<pdf::Hit> {
+        search::find(self.positioned_pages(), query)
     }
     pub fn text(&self, index: usize) -> Option<&str> {
         let page = self.pages.get(index)?;
