@@ -1,0 +1,8 @@
+[package]
+name = "folium-translate"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+folium-layout = { path = "../folium-layout" }

@@ -1,0 +1,190 @@
+use anyhow::{Context, Result, ensure};
+use folium_layout::Line;
+use std::{
+    io::Write,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    English,
+    Japanese,
+}
+
+pub struct Translator {
+    root: PathBuf,
+}
+
+impl Default for Translator {
+    fn default() -> Self {
+        Self::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../translation"))
+    }
+}
+
+impl Translator {
+    /// Use a directory containing llama-completion and the Hy-MT3 model.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Translate a page while keeping its original line order and bounds.
+    pub fn translate_lines(&self, lines: &[Line], target: Language) -> Result<Vec<Line>> {
+        if lines.iter().all(|line| line.text.trim().is_empty()) {
+            return Ok(Vec::new());
+        }
+        let mut output = lines.to_vec();
+        let mut pending: Vec<_> = output
+            .iter_mut()
+            .filter(|line| {
+                line.text.split_whitespace().any(|word| {
+                    word.chars().any(char::is_alphabetic)
+                        && !word.contains('@')
+                        && !word.contains("://")
+                        && !word.starts_with("www.")
+                })
+            })
+            .collect();
+        for batch in pending.chunks_mut(32) {
+            self.translate_batch(batch, target)?;
+        }
+        Ok(output)
+    }
+
+    fn translate_batch(&self, lines: &mut [&mut Line], target: Language) -> Result<()> {
+        if let [line] = lines {
+            line.text = self.translate(&line.text, target)?;
+            return Ok(());
+        }
+
+        let input = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| format!("[{}] {}", i + 1, line.text.trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if input.len() <= 8192 {
+            let result = self.translate(&input, target)?;
+            let translated: Option<Vec<_>> = result
+                .lines()
+                .filter(|s| !s.trim().is_empty())
+                .enumerate()
+                .map(|(i, s)| {
+                    s.trim()
+                        .strip_prefix(&format!("[{}]", i + 1))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .collect();
+            if let Some(texts) = translated
+                && texts.len() == lines.len()
+            {
+                for (line, text) in lines.iter_mut().zip(texts) {
+                    line.text = text.to_owned();
+                }
+                return Ok(());
+            }
+        }
+
+        // Retry smaller groups if the model merged, dropped or reordered lines.
+        let (left, right) = lines.split_at_mut(lines.len() / 2);
+        self.translate_batch(left, target)?;
+        self.translate_batch(right, target)
+    }
+
+    pub fn translate(&self, text: &str, target: Language) -> Result<String> {
+        let text = text.trim();
+        ensure!(!text.is_empty(), "翻訳するテキストがありません");
+        let model = self.root.join("Hy-MT3-1.8B-Q4_K_M.gguf");
+        ensure!(model.is_file(), "translation/setup.sh を実行してください");
+
+        let language = match target {
+            Language::English => "English",
+            Language::Japanese => "Japanese",
+        };
+        let prompt = format!(
+            "Translate the following text into {language}. Note that you should only output the translated result without any additional explanation:\n\n{text}"
+        );
+        let mut child = Command::new(self.root.join("llama-completion"))
+            .env_clear()
+            .arg("--model")
+            .arg(model)
+            .args(["--file", "/dev/stdin", "--no-escape"])
+            .args(["--jinja", "--single-turn", "--no-display-prompt"])
+            .args(["--offline", "--no-warmup"])
+            .args(["--temp", "0", "--ctx-size", "16384", "--predict", "8192"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("翻訳環境を確認してください。translation/setup.sh を実行してください")?;
+        let sent = child.stdin.take().unwrap().write_all(prompt.as_bytes());
+        let output = child.wait_with_output()?;
+        ensure!(output.status.success(), "Hy-MT3 で翻訳できませんでした");
+        sent?;
+        let result = String::from_utf8(output.stdout)?;
+        let translation = result
+            .trim_end()
+            .strip_suffix(" [end of text]")
+            .context("翻訳が途中で終了しました")?
+            .trim();
+        ensure!(!translation.is_empty(), "翻訳結果が空です");
+        Ok(translation.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(text: &str) -> Vec<Line> {
+        text.lines()
+            .enumerate()
+            .map(|(i, s)| Line {
+                text: s.to_owned(),
+                bounds: [[10., 800. - 20. * i as f32], [100., 16.]],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blank_pages_and_identifiers_need_no_model() -> Result<()> {
+        let translator = Translator::new("missing");
+        assert!(translator.translate("  \n", Language::English).is_err());
+        assert!(
+            translator
+                .translate_lines(&page(" \n "), Language::Japanese)?
+                .is_empty()
+        );
+        let lines = page("contact@example.com\nhttps://example.com/test\n120,000");
+        assert_eq!(
+            translator.translate_lines(&lines, Language::Japanese)?,
+            lines
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires translation/setup.sh"]
+    fn translates_both_directions_and_preserves_layout() -> Result<()> {
+        let translator = Translator::default();
+        let lines = page(
+            "業務委託契約書\n会社名：株式会社青葉\n契約締結日：2026 年12月20日\n契約金額：120,000円\ncontact@example.com",
+        );
+        let english = translator.translate_lines(&lines, Language::English)?;
+        assert_eq!(english.len(), lines.len());
+        for (source, translated) in lines.iter().zip(&english) {
+            assert_eq!(translated.bounds, source.bounds);
+        }
+        assert!(!english[0].text.contains("契約"));
+        assert!(english[2].text.contains("2026"));
+        assert!(english[3].text.to_lowercase().contains("contract"));
+        assert!(english[3].text.contains("120,000"));
+        assert_eq!(english[4], lines[4]);
+        let japanese =
+            translator.translate("The contract amount is 120,000 yen.", Language::Japanese)?;
+        assert!(japanese.contains("契約") && japanese.contains("円"));
+        assert!(!japanese.contains("contract"));
+        Ok(())
+    }
+}

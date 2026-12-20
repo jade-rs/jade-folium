@@ -1,0 +1,12 @@
+[package]
+name = "folium"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+folium-layout = { path = "../folium-layout" }
+folium-pdf = { path = "../folium-pdf" }
+folium-translate = { path = "../folium-translate" }
+folium-ocr = { path = "../folium-ocr" }
+folium-extract = { path = "../folium-extract" }

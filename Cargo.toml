@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
 [package]
 name = "jade-folium"
 version = "0.1.0"
@@ -5,14 +9,14 @@ edition = "2024"
 
 [dependencies]
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 anyhow = "1"
-base64 = "0.22"
-tempfile = "3"
+folium = { path = "crates/folium" }
 
 [dev-dependencies]
 tenkei = "=0.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
 
 [profile.dev]
 debug = 0

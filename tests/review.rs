@@ -1,4 +1,4 @@
-use jade_folium::Review;
+use folium::pdf::Review;
 use serde::Deserialize;
 use serde_json::json;
 

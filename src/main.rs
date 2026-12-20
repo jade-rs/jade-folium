@@ -1,10 +1,12 @@
 mod icons;
-mod ocr;
-mod pdf;
-mod translate;
+
 mod ui;
+use folium::{
+    Book, Language, Operation,
+    extract::Field,
+    pdf::{self, Document, Review},
+};
 use gpui::{prelude::*, *};
-use pdf::{Document, Field};
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -16,32 +18,17 @@ enum Tab {
     Redact,
 }
 
-#[derive(Default)]
-struct Page {
-    thumbnail: Option<Arc<Image>>,
-    recognized: Option<String>,
-    use_ocr: bool,
-    translations: [Option<String>; 2],
+struct Batch {
+    current: usize,
+    total: usize,
+    stop: bool,
 }
-
-impl Page {
-    fn text<'a>(&'a self, original: &'a str) -> &'a str {
-        if self.use_ocr {
-            self.recognized.as_deref().unwrap_or(original)
-        } else {
-            original
-        }
-    }
-    fn switch(&mut self, use_ocr: bool) {
-        self.use_ocr = use_ocr;
-        self.translations = Default::default();
-    }
-}
-
 #[derive(Default)]
 struct Folium {
-    doc: Option<Document>,
-    pages: Vec<Page>,
+    book: Option<Book>,
+    review: Review,
+    batch: Option<Batch>,
+    thumbnails: Vec<Option<Arc<Image>>>,
     page: usize,
     zoom: usize,
     tab: Tab,
@@ -64,6 +51,10 @@ enum Action {
     Turn(usize),
     Toggle(usize),
     Extract,
+    OcrAll,
+    TranslateAll,
+    SaveTranslation,
+    Stop,
     Ocr,
     Translate,
     Copy,
@@ -108,11 +99,12 @@ impl Folium {
         self.job(
             "PDF を開いています",
             cx,
-            move || Document::open(path),
-            |app, doc, cx| {
+            move || Book::open(path),
+            |app, book, cx| {
                 *app = Self {
-                    pages: (0..doc.index.pages).map(|_| Page::default()).collect(),
-                    doc: Some(doc),
+                    thumbnails: vec![None; book.pages().len()],
+                    review: Review::new(book.document().index.hits.len()),
+                    book: Some(book),
                     english: true,
                     ..Default::default()
                 };
@@ -122,7 +114,7 @@ impl Folium {
         );
     }
     fn load_thumbnails(&self, cx: &Context<Self>) {
-        let source = self.doc.as_ref().unwrap().source.clone();
+        let source = self.book.as_ref().unwrap().document().source.clone();
         let input = source.clone();
         let task = cx
             .background_executor()
@@ -131,12 +123,12 @@ impl Folium {
             let Ok(images) = task.await else { return };
             let _ = this.update(cx, |app, cx| {
                 if app
-                    .doc
+                    .book
                     .as_ref()
-                    .is_some_and(|doc| Arc::ptr_eq(&source, &doc.source))
+                    .is_some_and(|doc| Arc::ptr_eq(&source, &doc.document().source))
                 {
-                    for (page, png) in app.pages.iter_mut().zip(images) {
-                        page.thumbnail = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+                    for (page, png) in app.thumbnails.iter_mut().zip(images) {
+                        *page = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
                     }
                     cx.notify()
                 }
@@ -145,7 +137,7 @@ impl Folium {
         .detach();
     }
     fn show(&mut self, page: usize, cx: &mut Context<Self>) {
-        let doc = self.doc.as_ref().unwrap();
+        let doc = self.book.as_ref().unwrap().document();
         let source = doc.source.clone();
         if page == self.page && self.image.is_some() {
             return;
@@ -160,7 +152,80 @@ impl Folium {
             |app, png, _| app.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
         );
     }
+    fn language(&self) -> Language {
+        if self.english {
+            Language::English
+        } else {
+            Language::Japanese
+        }
+    }
+    fn start(&mut self, op: Operation, all: bool, cx: &mut Context<Self>) {
+        let mut book = self.book.clone().unwrap();
+        let range = if all {
+            0..book.pages().len()
+        } else {
+            self.page..self.page + 1
+        };
+        let total = range.len();
+        self.batch = Some(Batch {
+            current: 1,
+            total,
+            stop: false,
+        });
+        self.busy = Some(match op {
+            Operation::Ocr => "OCR で読み取り中",
+            Operation::Translate(_) => "翻訳中",
+        });
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            for (step, i) in range.enumerate() {
+                let (updated, result) = executor
+                    .spawn(async move {
+                        let result = book.run(op, i..i + 1, |_| true);
+                        (book, result)
+                    })
+                    .await;
+                book = updated;
+                let proceed = this
+                    .update(cx, |app, cx| {
+                        if app.book.as_ref().unwrap().text(i) != book.text(i) {
+                            app.fields = None;
+                        }
+                        app.book = Some(book.clone());
+                        let batch = app.batch.as_mut().unwrap();
+                        cx.notify();
+                        if let Err(err) = result {
+                            app.notice = Some(Err(format!("{err:#}")));
+                        } else if step + 1 < total {
+                            if !batch.stop {
+                                batch.current += 1;
+                                return true;
+                            }
+                            app.notice = Some(Ok(format!(
+                                "{} ページで停止しました。再実行すると続きから処理します。",
+                                step + 1
+                            )));
+                        }
+                        app.busy = None;
+                        app.batch = None;
+                        false
+                    })
+                    .unwrap_or(false);
+                if !proceed {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        if matches!(action, Action::Stop)
+            && let Some(batch) = &mut self.batch
+        {
+            batch.stop = true;
+            cx.notify();
+            return;
+        }
         if self.busy.is_some() {
             return;
         }
@@ -183,12 +248,16 @@ impl Folium {
             .detach();
             return;
         }
-        let Some(doc) = self.doc.as_mut() else { return };
+        let lang = self.language();
+        let Some(book) = self.book.as_mut() else {
+            return;
+        };
         let p = self.page;
-        let page = &mut self.pages[p];
-        let text = page.text(&doc.index.texts[p]);
+        let doc = book.document();
+        let page = &book.pages()[p];
+        let text = book.text(p).unwrap();
         match action {
-            Action::Open | Action::Dismiss => (),
+            Action::Open | Action::Dismiss | Action::Stop => (),
             Action::Tools => self.hide_tools = !self.hide_tools,
             Action::Sidebar => {
                 self.hide_pages = !self.hide_pages;
@@ -204,21 +273,18 @@ impl Folium {
             Action::Zoom(level) => self.zoom = level,
             Action::Turn(page) => self.show(page, cx),
             Action::Toggle(i) => {
-                doc.review.toggle(i);
+                self.review.toggle(i);
                 let page = doc.index.hits[i].page;
                 self.show(page, cx);
             }
             Action::Source(use_ocr) => {
-                if page.use_ocr != use_ocr {
-                    page.switch(use_ocr);
+                if page.uses_ocr() != use_ocr && book.use_ocr(p, use_ocr).is_ok() {
                     self.fields = None;
                 }
             }
             Action::Copy => {
                 let value = if self.tab == Tab::Translation {
-                    page.translations[self.english as usize]
-                        .as_deref()
-                        .unwrap_or_default()
+                    page.translation(lang).unwrap_or_default()
                 } else {
                     text
                 };
@@ -227,58 +293,39 @@ impl Folium {
                     self.notice = Some(Ok("クリップボードにコピーしました".into()));
                 }
             }
-            Action::Ocr => {
-                let source = doc.source.clone();
-                self.job(
-                    "OCR で読み取り中",
-                    cx,
-                    move || {
-                        let png = pdf::page_image(&source, p)?;
-                        let result = ocr::recognize(&png)?;
-                        anyhow::ensure!(!result.trim().is_empty(), "文字を読み取れませんでした");
-                        Ok(result)
-                    },
-                    move |app, text, _| {
-                        app.pages[p].recognized = Some(text);
-                        app.pages[p].switch(true);
-                        app.fields = None;
-                        app.tab = Tab::Text;
-                    },
-                );
+            Action::Ocr | Action::OcrAll => {
+                self.start(Operation::Ocr, matches!(action, Action::OcrAll), cx)
             }
+            Action::Translate | Action::TranslateAll => self.start(
+                Operation::Translate(lang),
+                matches!(action, Action::TranslateAll),
+                cx,
+            ),
             Action::Extract => {
-                let texts = self
-                    .pages
-                    .iter()
-                    .zip(&doc.index.texts)
-                    .map(|(pg, raw)| pg.text(raw).to_owned())
-                    .collect::<Vec<_>>();
+                let input = book.clone();
                 self.job(
                     "Ruri で項目を抽出中",
                     cx,
-                    move || pdf::extract(&texts),
+                    move || input.extract(),
                     |app, fields, _| app.fields = Some(fields),
                 );
             }
-            Action::Translate => {
-                let input = text.to_owned();
-                let en = self.english;
-                self.job(
-                    "Hy-MT3 で翻訳中",
-                    cx,
-                    move || translate::translate(&input, en),
-                    move |app, result, _| {
-                        app.pages[p].translations[en as usize] = Some(result);
-                    },
-                );
-            }
-            Action::Save => {
-                let Some(ids) = doc.review.export() else {
+            Action::Save | Action::SaveTranslation => {
+                let ids = self.review.export();
+                let translated = matches!(action, Action::SaveTranslation);
+                if translated == ids.is_some() {
                     return;
+                }
+                let input = book.clone();
+                let suffix = if !translated {
+                    "redacted"
+                } else if self.english {
+                    "en"
+                } else {
+                    "ja"
                 };
-                let source = doc.source.clone();
                 let name = format!(
-                    "{}-redacted.pdf",
+                    "{}-{suffix}.pdf",
                     doc.path.file_stem().unwrap_or_default().to_string_lossy()
                 );
                 let result = cx.prompt_for_new_path(doc.path.parent().unwrap(), Some(&name));
@@ -286,10 +333,14 @@ impl Folium {
                     if let Ok(Ok(Some(path))) = result.await {
                         let _ = this.update(cx, |app, cx| {
                             app.job(
-                                "保存前に PDF を検査中",
+                                "PDF を保存中",
                                 cx,
                                 move || {
-                                    pdf::save(&source, &path, &ids)?;
+                                    if let Some(ids) = ids {
+                                        pdf::save(&input.document().source, &path, &ids)?;
+                                    } else {
+                                        input.save_translation(&path, lang)?;
+                                    }
                                     Ok(path)
                                 },
                                 |app, path, _| {
@@ -350,7 +401,7 @@ fn main() {
                             }
                             (true, "-") if app.zoom > 0 => Action::Zoom(app.zoom - 1),
                             (false, "left") if app.page > 0 => Action::Turn(app.page - 1),
-                            (false, "right") if app.page + 1 < app.pages.len() => {
+                            (false, "right") if app.page + 1 < app.thumbnails.len() => {
                                 Action::Turn(app.page + 1)
                             }
                             (false, "escape") if app.notice.is_some() => Action::Dismiss,

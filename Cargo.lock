@@ -1422,6 +1422,65 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "folium"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "folium-extract",
+ "folium-layout",
+ "folium-ocr",
+ "folium-pdf",
+ "folium-translate",
+]
+
+[[package]]
+name = "folium-extract"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "folium-layout"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "folium-ocr"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "folium-layout",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "folium-pdf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "folium-layout",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "folium-translate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "folium-layout",
+]
+
+[[package]]
 name = "fontconfig-parser"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2410,7 +2469,7 @@ name = "jade-folium"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64",
+ "folium",
  "gpui",
  "serde",
  "serde_json",

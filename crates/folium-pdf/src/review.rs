@@ -1,3 +1,4 @@
+#[derive(Default)]
 pub struct Review {
     selected: Vec<bool>,
 }

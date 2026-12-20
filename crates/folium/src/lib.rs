@@ -1,0 +1,216 @@
+//! Process PDFs locally. All page indices start at zero.
+//!
+//! ```no_run
+//! use folium::{Book, Language};
+//! # fn main() -> anyhow::Result<()> {
+//! let mut book = Book::open("input.pdf")?;
+//! book.translate_all(Language::English)?;
+//! book.save_translation("english.pdf", Language::English)?;
+//! # Ok(()) }
+//! ```
+use anyhow::{Context, Result, ensure};
+pub use folium_extract as extract;
+pub use folium_layout as layout;
+pub use folium_ocr as ocr;
+pub use folium_pdf as pdf;
+pub use folium_translate as translate;
+use layout::{Line, plain_text};
+use std::{path::Path, sync::Arc};
+pub use translate::Language;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Ocr,
+    Translate(Language),
+}
+
+#[derive(Default)]
+pub struct Engines {
+    pub ocr: ocr::Ocr,
+    pub translator: translate::Translator,
+    pub extractor: extract::Extractor,
+}
+
+struct Content {
+    lines: Vec<Line>,
+    text: String,
+}
+impl Content {
+    fn new(lines: Vec<Line>) -> Self {
+        Self {
+            text: plain_text(&lines),
+            lines,
+        }
+    }
+}
+#[derive(Default, Clone)]
+pub struct Page {
+    ocr: Option<Arc<Content>>,
+    use_ocr: bool,
+    english: Option<Arc<Content>>,
+    japanese: Option<Arc<Content>>,
+}
+impl Page {
+    pub fn has_ocr(&self) -> bool {
+        self.ocr.is_some()
+    }
+    pub fn uses_ocr(&self) -> bool {
+        self.use_ocr
+    }
+    pub fn ocr_lines(&self) -> Option<&[Line]> {
+        self.ocr.as_ref().map(|v| v.lines.as_slice())
+    }
+    fn translated(&self, lang: Language) -> Option<&Content> {
+        match lang {
+            Language::English => self.english.as_deref(),
+            Language::Japanese => self.japanese.as_deref(),
+        }
+    }
+    pub fn translation(&self, lang: Language) -> Option<&str> {
+        self.translated(lang).map(|v| v.text.as_str())
+    }
+    pub fn translated_lines(&self, lang: Language) -> Option<&[Line]> {
+        self.translated(lang).map(|v| v.lines.as_slice())
+    }
+    fn switch(&mut self, use_ocr: bool) {
+        if use_ocr != self.use_ocr {
+            self.use_ocr = use_ocr;
+            self.english = None;
+            self.japanese = None;
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Book {
+    pdf: Arc<pdf::Document>,
+    engines: Arc<Engines>,
+    pages: Vec<Page>,
+}
+impl Book {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::with_engines(path, Engines::default())
+    }
+    pub fn with_engines(path: impl AsRef<Path>, engines: Engines) -> Result<Self> {
+        let pdf = Arc::new(pdf::Document::open(path)?);
+        let pages = vec![Page::default(); pdf.index.pages];
+        Ok(Self {
+            pdf,
+            engines: Arc::new(engines),
+            pages,
+        })
+    }
+    pub fn document(&self) -> &pdf::Document {
+        &self.pdf
+    }
+    pub fn pages(&self) -> &[Page] {
+        &self.pages
+    }
+    pub fn text(&self, index: usize) -> Option<&str> {
+        let page = self.pages.get(index)?;
+        if page.use_ocr {
+            page.ocr.as_ref().map(|v| v.text.as_str())
+        } else {
+            Some(&self.pdf.index.texts[index])
+        }
+    }
+    pub fn use_ocr(&mut self, index: usize, enabled: bool) -> Result<()> {
+        let page = self
+            .pages
+            .get_mut(index)
+            .context("ページ番号が範囲外です")?;
+        ensure!(!enabled || page.has_ocr(), "OCR が未実行です");
+        page.switch(enabled);
+        Ok(())
+    }
+    pub fn extract(&self) -> Result<Vec<extract::Field>> {
+        let texts = (0..self.pages.len())
+            .map(|i| self.text(i).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        self.engines.extractor.extract(&texts)
+    }
+    /// Read all pages, including pages with native text. Reuse completed OCR.
+    pub fn ocr_all(&mut self) -> Result<()> {
+        self.run(Operation::Ocr, 0..self.pages.len(), |_| true)
+    }
+    /// Translate in page order. Pages without text positions are read with OCR first.
+    pub fn translate_all(&mut self, lang: Language) -> Result<()> {
+        self.run(Operation::Translate(lang), 0..self.pages.len(), |_| true)
+    }
+    /// Called before each page. Return false to stop. Completed pages remain available for retry.
+    pub fn run(
+        &mut self,
+        operation: Operation,
+        range: std::ops::Range<usize>,
+        mut proceed: impl FnMut(usize) -> bool,
+    ) -> Result<()> {
+        ensure!(
+            range.end <= self.pages.len() && !range.is_empty(),
+            "ページ範囲が不正です"
+        );
+        for i in range {
+            ensure!(
+                proceed(i),
+                "処理を中止しました。完了したページは保持しています"
+            );
+            self.process(i, operation)
+                .with_context(|| format!("{} ページ目の処理に失敗しました", i + 1))?;
+        }
+        Ok(())
+    }
+    fn process(&mut self, i: usize, operation: Operation) -> Result<()> {
+        let page = &mut self.pages[i];
+        let native = &self.pdf.index.lines[i];
+        if operation == Operation::Ocr || native.is_empty() {
+            if page.ocr.is_none() {
+                let image = pdf::page_image(&self.pdf.source, i)?;
+                let lines = self
+                    .engines
+                    .ocr
+                    .recognize(&image, self.pdf.index.sizes[i])?;
+                page.ocr = Some(Arc::new(Content::new(lines)));
+            }
+            page.switch(!page.ocr.as_ref().unwrap().lines.is_empty() || native.is_empty());
+        }
+        if let Operation::Translate(lang) = operation
+            && page.translated(lang).is_none()
+        {
+            let lines = if page.use_ocr {
+                &page.ocr.as_ref().unwrap().lines
+            } else {
+                native
+            };
+            let translated = self.engines.translator.translate_lines(lines, lang)?;
+            ensure!(
+                translated.len() == lines.len(),
+                "翻訳結果と原文の行数が一致しません"
+            );
+            let output = Some(Arc::new(Content::new(translated)));
+            match lang {
+                Language::English => page.english = output,
+                Language::Japanese => page.japanese = output,
+            }
+        }
+        Ok(())
+    }
+    pub fn translated_count(&self, lang: Language) -> usize {
+        self.pages
+            .iter()
+            .filter(|page| page.translated(lang).is_some())
+            .count()
+    }
+    /// Rebuild every page in order. Does not apply redactions or overwrite existing files.
+    pub fn save_translation(&self, path: impl AsRef<Path>, lang: Language) -> Result<()> {
+        let pages = self
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(i, page)| {
+                page.translated_lines(lang)
+                    .with_context(|| format!("{} ページ目が未翻訳です", i + 1))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let bytes = pdf::translated_pdf(&self.pdf.source, &pages)?;
+        pdf::write_new(path.as_ref(), &bytes)
+    }
+}
