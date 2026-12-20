@@ -1,0 +1,97 @@
+//! Run with scripts/soak.py on macOS.
+#[cfg(target_os = "macos")]
+mod mac {
+    use anyhow::{Result, ensure};
+    use folium::{Book, Language::English, pdf::Document};
+    use std::{
+        path::Path,
+        process::{Command, id},
+        time::Instant,
+    };
+
+    fn check(path: &Path) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut book = Book::open(path)?;
+        ensure!(book.document().source.len() > 10 * 1024 * 1024);
+        ensure!(
+            book.pages().len() == 2
+                && book
+                    .document()
+                    .index
+                    .texts
+                    .iter()
+                    .all(|t| t.trim().is_empty())
+        );
+        book.ocr_all()?;
+        for (p, marker) in ["120,000", "2027"].iter().enumerate() {
+            let source = book.text(p).unwrap();
+            ensure!(source.contains(marker) && !source.is_ascii());
+        }
+        book.translate_all(English)?;
+        let out = dir.path().join("out.pdf");
+        book.save_translation(&out, English)?;
+        let result = Document::open(out)?;
+        ensure!(result.index.sizes == book.document().index.sizes);
+        for (p, marker) in ["120,000", "2027"].iter().enumerate() {
+            let text = &result.index.texts[p];
+            ensure!(
+                text.contains(marker)
+                    && text.chars().filter(char::is_ascii_alphabetic).count() >= 4
+            );
+            let original = book.pages()[p].ocr_lines().unwrap();
+            let translated = book.pages()[p].translated_lines(English).unwrap();
+            ensure!(
+                original
+                    .iter()
+                    .map(|l| l.bounds)
+                    .eq(translated.iter().map(|l| l.bounds))
+            );
+        }
+        Ok(())
+    }
+
+    pub fn run() -> Result<()> {
+        let args: Vec<_> = std::env::args().collect();
+        ensure!(args.len() == 4);
+        let secs = args[2].parse::<u64>()?;
+        let start = Instant::now();
+        println!("pid={}", id());
+        for i in 1.. {
+            check(Path::new(&args[1]))?;
+            let mut stats = std::mem::MaybeUninit::<libc::malloc_statistics_t>::uninit();
+            // SAFETY: null denotes all zones. Darwin fills the statistics struct.
+            let stats = unsafe {
+                libc::malloc_zone_statistics(std::ptr::null_mut(), stats.as_mut_ptr());
+                stats.assume_init()
+            };
+            let output = Command::new("ps")
+                .args(["-o", "rss=", "-p", &id().to_string()])
+                .output()?;
+            let rss = std::str::from_utf8(&output.stdout)?.trim().parse::<u64>()?;
+            // SAFETY: this standalone process expects no children and discards status.
+            let child = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+            ensure!(
+                child == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+            );
+            println!(
+                "{i},{:.3},{rss},{}",
+                start.elapsed().as_secs_f64(),
+                stats.size_in_use
+            );
+            if start.elapsed().as_secs() >= secs || Path::new(&args[3]).exists() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> anyhow::Result<()> {
+    mac::run()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    panic!("macOS only")
+}
