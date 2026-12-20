@@ -45,3 +45,48 @@ fn inspect_rendered_masks_before_saving() -> anyhow::Result<()> {
     assert_eq!(fs::read(&input)?, *doc.source);
     Ok(())
 }
+
+#[test]
+fn receipt_matches_the_export_without_source_text() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("secret.pdf");
+    assert!(
+        Command::new("swift")
+            .arg("examples/sample.swift")
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    let doc = Document::open(&input)?;
+    let out = dir.path().join("out.pdf");
+    let report = folium::pdf::save_with_report(&doc.source, &out, &doc.index.hits[1..])?;
+    let path = dir.path().join("receipt.json");
+    report.save(&path)?;
+    assert!(report.save(&path).is_err());
+    let json = fs::read_to_string(path)?;
+    assert!(
+        !json.contains("example.com")
+            && !json.contains("secret")
+            && !json.contains(dir.path().to_str().unwrap())
+    );
+    let data: serde_json::Value = serde_json::from_str(&json)?;
+    let hash = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(&out)
+        .output()?;
+    assert!(hash.status.success());
+    assert_eq!(
+        data["output_sha256"],
+        String::from_utf8(hash.stdout)?
+            .split_whitespace()
+            .next()
+            .unwrap()
+    );
+    assert_eq!(data["masks_by_page"], serde_json::json!([0, 1]));
+    assert_eq!(data["missed_content_assessed"], false);
+    assert_eq!(
+        report.inspection(),
+        &inspect_masks(&fs::read(out)?, &doc.index.hits[1..])?
+    );
+    Ok(())
+}

@@ -4,6 +4,7 @@ mod review;
 use folium_layout::Line;
 pub use review::Review;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -98,7 +99,7 @@ pub fn translated_pdf(bytes: &[u8], pages: &[&[Line]]) -> Result<Vec<u8>> {
     with_layout(bytes, pages, "translate")
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inspection {
     pub pages: usize,
     pub masks: usize,
@@ -106,6 +107,44 @@ pub struct Inspection {
 
 /// Rasterize selected PDF rectangles and inspect the rendered result before writing a new file.
 pub fn save_masks(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<Inspection> {
+    Ok(save_with_report(bytes, path, hits)?.inspection)
+}
+
+/// Receipt for a successfully inspected export. Only the output digest and counts are retained.
+#[derive(Clone, Debug)]
+pub struct RemovalReport {
+    inspection: Inspection,
+    sha256: String,
+    masks_by_page: Vec<usize>,
+}
+
+impl RemovalReport {
+    pub fn inspection(&self) -> &Inspection {
+        &self.inspection
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let report = serde_json::json!({
+            "version": 1,
+            "kind": "folium.removal",
+            "output_sha256": self.sha256,
+            "pages": self.inspection.pages,
+            "masks": self.inspection.masks,
+            "masks_by_page": self.masks_by_page,
+            "checks": {
+                "page_dimensions_preserved": true,
+                "text_layer_absent": true,
+                "annotations_absent": true,
+                "selected_regions_black": true
+            },
+            "missed_content_assessed": false
+        });
+        persist_new(path, &serde_json::to_vec_pretty(&report)?, "json")
+    }
+}
+
+/// Return a report tied to the exact PDF bytes inspected and persisted.
+pub fn save_with_report(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<RemovalReport> {
     let output = with_layout(bytes, hits, "mask")?;
     let (header, pdf) = output.split_at_checked(8).context("検査結果がありません")?;
     let pages = usize::try_from(u64::from_be_bytes(header.try_into()?))?;
@@ -113,10 +152,21 @@ pub fn save_masks(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<Inspection>
         pages > 0 && pdf.starts_with(b"%PDF-"),
         "PDF の生成に失敗しました"
     );
+    let mut masks_by_page = vec![0; pages];
+    for hit in hits {
+        *masks_by_page
+            .get_mut(hit.page)
+            .context("検査のページ数が不正です")? += 1;
+    }
+    let sha256 = format!("{:x}", Sha256::digest(pdf));
     write_new(path, pdf)?;
-    Ok(Inspection {
-        pages,
-        masks: hits.len(),
+    Ok(RemovalReport {
+        inspection: Inspection {
+            pages,
+            masks: hits.len(),
+        },
+        sha256,
+        masks_by_page,
     })
 }
 
@@ -140,10 +190,14 @@ fn with_layout<T: serde::Serialize>(bytes: &[u8], layout: &[T], action: &str) ->
 }
 
 pub fn write_new(path: &Path, output: &[u8]) -> Result<()> {
+    persist_new(path, output, "pdf")
+}
+
+fn persist_new(path: &Path, output: &[u8], extension: &str) -> Result<()> {
     ensure!(
         path.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pdf")),
-        "拡張子を .pdf にしてください"
+            .is_some_and(|e| e.eq_ignore_ascii_case(extension)),
+        "拡張子を .{extension} にしてください"
     );
 
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
