@@ -1,6 +1,8 @@
 # スキャン PDF の連続 OCR・英訳時のメモリ
 
-## 結果
+[翻訳メモリの改善後の比較](translation-memory.md) も参照してください。
+
+## 改善前の結果
 
 一度の起動で 2 件を連続処理する試験を 2 回行い、計 4 件 8 ページの OCR・英訳・PDF 出力が成功した。英訳には各ファイルで「Contract amount: 120,000 yen」と「Payment deadline: January 31, 2027」が残った。
 
