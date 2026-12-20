@@ -108,18 +108,7 @@ impl Translator {
         let prompt = format!(
             "Translate the following text into {language}. Note that you should only output the translated result without any additional explanation:\n\n{text}"
         );
-        // Reserve half for generation, allowing a byte per token plus template overhead.
-        let mut context = initial_context(prompt.len());
-        loop {
-            let result = self.complete(&prompt, context)?;
-            if let Some(translation) = result.trim_end().strip_suffix(" [end of text]") {
-                let translation = translation.trim();
-                ensure!(!translation.is_empty(), "翻訳結果が空です");
-                return Ok(translation.to_owned());
-            }
-            ensure!(context < MAX_CONTEXT, "翻訳が途中で終了しました");
-            context *= 2;
-        }
+        translate_with_retry(prompt.len(), |context| self.complete(&prompt, context))
     }
 
     fn complete(&self, prompt: &str, context: usize) -> Result<String> {
@@ -150,6 +139,24 @@ impl Translator {
 
 const MAX_CONTEXT: usize = 16384;
 
+fn translate_with_retry(
+    bytes: usize,
+    mut complete: impl FnMut(usize) -> Result<String>,
+) -> Result<String> {
+    // Reserve half for generation, allowing a byte per token plus template overhead.
+    let mut context = initial_context(bytes);
+    loop {
+        let result = complete(context)?;
+        if let Some(translation) = result.trim_end().strip_suffix(" [end of text]") {
+            let translation = translation.trim();
+            ensure!(!translation.is_empty(), "翻訳結果が空です");
+            return Ok(translation.to_owned());
+        }
+        ensure!(context < MAX_CONTEXT, "翻訳が途中で終了しました");
+        context *= 2;
+    }
+}
+
 fn initial_context(bytes: usize) -> usize {
     ((bytes.min(8192) + 128) * 2)
         .next_power_of_two()
@@ -166,6 +173,32 @@ mod tests {
         assert_eq!(initial_context(385), 2048);
         assert_eq!(initial_context(1800), 4096);
         assert_eq!(initial_context(usize::MAX), MAX_CONTEXT);
+    }
+
+    #[test]
+    fn incomplete_generation_retries_within_original_budget() -> Result<()> {
+        let mut contexts = Vec::new();
+        let text = translate_with_retry(180, |ctx| {
+            contexts.push(ctx);
+            Ok(if ctx == 1024 {
+                "partial"
+            } else {
+                "complete [end of text]\n"
+            }
+            .into())
+        })?;
+        assert_eq!(contexts, [1024, 2048]);
+        assert_eq!(text, "complete");
+        contexts.clear();
+        assert!(
+            translate_with_retry(180, |ctx| {
+                contexts.push(ctx);
+                Ok("partial".into())
+            })
+            .is_err()
+        );
+        assert_eq!(contexts, [1024, 2048, 4096, 8192, 16384]);
+        Ok(())
     }
 
     fn page(text: &str) -> Vec<Line> {
