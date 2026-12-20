@@ -99,6 +99,10 @@ PDF の文字層と 144 dpi の描画を比較します。文字を抽出でき�
 
 「戻る」で閲覧画面に戻っても同じ文書の編集履歴は残ります。アプリを閉じるか別の文書を開く前に保存してください。**編集には原本を使うため、閲覧画面で選択した墨消しや翻訳は反映されません。** 墨消し後の文書を並べ替える場合は、検査済みの PDF を開いてから編集します。しおり、フォーム、電子署名の保持は保証しません。
 
+## 自動処理
+
+[SDK と一括処理の使い方](docs/jobs.md) では、許可したディレクトリの PDF を 1 件ずつ検査・OCR・翻訳します。JSON Lines を `folium-run` に渡すと、再起動後も同じ処理 ID で再送できます。[MCP の設定](docs/mcp.md) で同じ機能を標準入出力から呼び出せます。
+
 ## CLI と法人向け管理
 
 ```sh
@@ -147,6 +151,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | crate | 主な API |
 | --- | --- |
+| [folium-sdk](crates/folium-sdk/src/lib.rs) | `Workspace::execute` が入出力を制限し、処理 ID ごとに成果物と結果を管理 |
+| [folium-run](crates/folium-run/src/lib.rs) | `run` が JSON Lines を順に読み、行ごとの処理結果と集計を返す |
 | [folium](crates/folium/src/lib.rs) | `Book` がページ単位の処理結果を保持し、一括処理と保存を担当 |
 | [folium-pdf](crates/folium-pdf/src/lib.rs) | `Document::open`、`page_image`、`thumbnails`、`Review`、墨消し用の `save_masks`、検査結果付きの `save_with_report`、再検査用の `inspect_masks`、`translated_pdf` |
 | [folium-edit](crates/folium-edit/src/lib.rs) | `Editor` で原本のページ順を編集し、履歴を移動して別名で保存 |
@@ -191,6 +197,9 @@ cargo test --locked --test review --test search --test removal --test compare --
 | [スキャン比較](specs/compare_scan.qnt) | OCR 有無でのページ対応、金額変更と追加条項の認識 |
 | [100 件の一括処理](specs/volume.qnt) | 33 件での中断・復元、残り 67 件の処理、合計 200 ページ、完了時の再開データ削除 |
 | [ページ編集](specs/edit.qnt) | 移動、複製、削除、履歴の分岐、保存後のページ順 |
+| [SDK](specs/sdk.qnt) | 入力範囲、同時処理、再起動、原本変更時の拒否 |
+| [MCP](specs/mcp.qnt) | 初期化、ツール一覧、検査、再送、不正な要求からの復帰 |
+| [自動処理](specs/runner.qnt) | 行ごとの失敗、再送、処理 ID の衝突、復旧 |
 | [CLI](specs/cli.qnt) | 終了コード、ページ数、失敗件数、GUI の処理結果との一致 |
 | [ライセンス](specs/license.qnt) | 有効期間の境界、不正な更新の拒否、更新・削除 |
 | [社内配布](specs/deploy.qnt) | 2 バージョンのパッケージの識別子、更新設定、展開後の検査結果 |

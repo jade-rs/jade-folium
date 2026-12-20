@@ -12,7 +12,7 @@ case "$profile" in
 esac
 out="${FOLIUM_PACKAGE_DIR:-$PWD/target/$profile}/Folium-$version.pkg"
 test ! -e "$out" || { echo "出力済みです $out" >&2; exit 1; }
-FOLIUM_DISTRIBUTION=1 FOLIUM_PACKAGE_VERSION="$version" cargo build --locked -p jade-folium -p folium-cli "$@"
+FOLIUM_DISTRIBUTION=1 FOLIUM_PACKAGE_VERSION="$version" cargo build --locked -p jade-folium -p folium-cli -p folium-run -p folium-mcp "$@"
 stage=$(mktemp -d "${TMPDIR:-/tmp}/folium.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 root="$stage/root"
@@ -21,6 +21,9 @@ bin="$app/MacOS"
 mkdir -p "$bin"
 install -m 755 "target/$profile/jade-folium" "$bin/Folium"
 install -m 755 "target/$profile/folium" "$bin/folium-cli"
+for tool in folium-run folium-mcp; do
+  install -m 755 "target/$profile/$tool" "$bin/$tool"
+done
 swiftc -O crates/folium-pdf/src/Pdf.swift -o "$bin/folium-pdf"
 swiftc -O crates/folium-edit/src/Edit.swift -o "$bin/folium-edit-pdf"
 cat > "$app/Info.plist" <<PLIST
