@@ -1486,6 +1486,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "folium-license"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tenkei",
+]
+
+[[package]]
 name = "folium-ocr"
 version = "0.1.0"
 dependencies = [
