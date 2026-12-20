@@ -1,10 +1,12 @@
 //! Sequential local file processing. Keep the queue to resume at the next file.
+mod checkpoint;
 use anyhow::{Context, Result};
-use serde::Serialize;
+pub use checkpoint::Checkpoint;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Task {
     Inspect,
@@ -13,7 +15,7 @@ pub enum Task {
     Japanese,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum Outcome {
     Inspected {
@@ -31,7 +33,7 @@ pub enum Outcome {
     Failed,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Queue {
     task: Task,
     files: Vec<PathBuf>,

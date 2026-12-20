@@ -1,4 +1,4 @@
-use folium::batch::{Outcome, Queue, Task};
+use folium::batch::{Checkpoint, Outcome, Queue, Task};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
@@ -10,6 +10,7 @@ enum Command {
     Inspected,
     Failed,
     Pause,
+    Restart,
 }
 
 #[test]
@@ -30,11 +31,13 @@ fn resume_after_each_pause_and_report_in_input_order() -> anyhow::Result<()> {
                 empty_pages: 0,
             }),
             Command::Failed => queue.record(Outcome::Failed),
-            Command::Pause => {
-                // End the worker's ownership and resume from the retained snapshot.
-                let snapshot = queue.clone();
+            Command::Pause => (),
+            Command::Restart => {
+                Checkpoint::open(dir.path())?.save(&queue, None)?;
                 drop(queue);
-                queue = snapshot;
+                let (restored, output) = Checkpoint::open(dir.path())?.load()?.unwrap();
+                assert!(output.is_none());
+                queue = restored;
             }
         }
         let path = dir.path().join(format!("report-{}.json", actual.len()));
@@ -110,5 +113,33 @@ fn snapshots_contain_only_file_numbers_and_metrics() -> anyhow::Result<()> {
             })
         );
     }
+    Ok(())
+}
+
+#[test]
+fn checkpoint_is_private_exclusive_and_removed_on_completion() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let store = Checkpoint::open(dir)?;
+    assert!(Checkpoint::open(dir).is_err());
+    let mut queue = Queue::new(Task::Ocr, vec![dir.join("最初.pdf"), dir.join("次.pdf")]);
+    queue.record(Outcome::Recognized { pages: 1, lines: 3 });
+    store.save(&queue, Some(dir))?;
+    let path = dir.join("pending.json");
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o077, 0);
+    assert!(store.save(&queue, None).is_err());
+    drop(store);
+    let store = Checkpoint::open(dir)?;
+    let (mut restored, output) = store.load()?.unwrap();
+    assert_eq!(output.as_deref(), Some(dir));
+    assert_eq!(restored.task(), Task::Ocr);
+    assert_eq!(restored.pending(), queue.pending());
+    assert_eq!(restored.results(), queue.results());
+    restored.record(Outcome::Failed);
+    store.save(&restored, Some(dir))?;
+    assert!(store.load()?.is_none());
+    fs::write(&path, b"{")?;
+    assert!(store.load().is_err());
     Ok(())
 }

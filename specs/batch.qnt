@@ -23,9 +23,14 @@ module batch {
     observation' = observation,
   }
 
-  run batchTest = start.then(finish("inspected")).then(pause)
+  action restart = all {
+    command' = {kind: "restart"},
+    observation' = observation,
+  }
+
+  run batchTest = start.then(restart).then(finish("inspected")).then(pause).then(restart)
     .expect(observation.nextFile == 2)
-    .then(finish("failed")).then(pause)
+    .then(finish("failed")).then(pause).then(restart)
     .expect(observation.nextFile == 3)
     .then(finish("inspected")).then(pause).then(finish("failed"))
     .expect(observation.nextFile == 0 and observation.statuses == ["inspected", "failed", "inspected"])
