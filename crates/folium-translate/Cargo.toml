@@ -6,3 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 folium-layout = { path = "../folium-layout" }
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+libc = "0.2"

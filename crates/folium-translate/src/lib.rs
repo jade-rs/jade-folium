@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use folium_layout::Line;
 use std::{
-    io::Write,
+    io::{self, Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,13 +113,15 @@ impl Translator {
     }
 
     fn complete(&self, prompt: &str, context: usize) -> Result<String> {
-        let mut child = Command::new(self.root.join("llama-completion"))
+        let child = Command::new(self.root.join("llama-completion"))
             .env_clear()
             .arg("--model")
             .arg(self.root.join("Hy-MT3-1.8B-Q4_K_M.gguf"))
             .args(["--file", "/dev/stdin", "--no-escape"])
             .args(["--jinja", "--single-turn", "--no-display-prompt"])
             .args(["--offline", "--no-warmup"])
+            // Read weights eagerly. File-backed tensors can raise SIGBUS on page-in.
+            .args(["--load-mode", "none"])
             .args(["--temp", "0", "-b", "128", "-ub", "128"])
             .arg("--ctx-size")
             .arg(context.to_string())
@@ -129,11 +132,74 @@ impl Translator {
             .stderr(Stdio::null())
             .spawn()
             .context("翻訳環境を確認してください。translation/setup.sh を実行してください")?;
-        let sent = child.stdin.take().unwrap().write_all(prompt.as_bytes());
-        let output = child.wait_with_output()?;
-        ensure!(output.status.success(), "Hy-MT3 で翻訳できませんでした");
-        sent?;
-        Ok(String::from_utf8(output.stdout)?)
+        collect(child, prompt.as_bytes())
+    }
+}
+
+// wait_with_output reads to EOF before waitpid. A second writer (including
+// a descendant) can keep that pipe open long after the direct child exits.
+fn collect(mut child: Child, prompt: &[u8]) -> Result<String> {
+    let result = exchange(&mut child, prompt);
+    if result.is_err() {
+        // Child caches a collected status. Never signal an already reaped PID.
+        let _ = child.kill();
+        child.wait().context("翻訳プロセスの回収に失敗しました")?;
+    }
+    result
+}
+
+fn exchange(child: &mut Child, mut prompt: &[u8]) -> Result<String> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    let input = child.stdin.take().context("missing translator stdin")?;
+    let mut output = child.stdout.take().context("missing translator stdout")?;
+    fcntl_setfl(&input, fcntl_getfl(&input)? | OFlags::NONBLOCK)?;
+    fcntl_setfl(&output, fcntl_getfl(&output)? | OFlags::NONBLOCK)?;
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut writer = Some(input);
+    loop {
+        let status = child.try_wait()?;
+        if let Some(status) = status {
+            ensure!(status.success(), "Hy-MT3 で翻訳できませんでした ({status})");
+            ensure!(prompt.is_empty(), "翻訳原文を送信できませんでした");
+        }
+        if let Some(pipe) = writer.as_mut() {
+            if !prompt.is_empty() {
+                match pipe.write(prompt) {
+                    Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+                    Ok(n) => prompt = &prompt[n..],
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        ()
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if prompt.is_empty() {
+                writer.take();
+            }
+        }
+        // Drain bytes already buffered at exit, without waiting for another
+        // writer to close. Hy-MT3 is capped at 8192 generated tokens.
+        match output.read(&mut buffer) {
+            Ok(0) => (),
+            Ok(n) => {
+                ensure!(bytes.len() + n <= 1024 * 1024, "翻訳結果が大きすぎます");
+                bytes.extend_from_slice(&buffer[..n]);
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+            Err(e) => return Err(e.into()),
+        }
+        if status.is_some() {
+            return Ok(String::from_utf8(bytes)?);
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -252,3 +318,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod collection_tests;
