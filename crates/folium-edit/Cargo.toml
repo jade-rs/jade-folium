@@ -1,0 +1,13 @@
+[package]
+name = "folium-edit"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+folium-pdf = { path = "../folium-pdf" }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+tenkei = "=0.1.0"
