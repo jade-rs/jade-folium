@@ -1,26 +1,55 @@
 # Folium
 
-macOS 上で PDF の記載情報を確認し、選んだメールアドレスを墨消しする開発版です。検出漏れや位置ずれがあり得ます。機密文書を配布する前の最終検査には使わないでください。
+macOS 上で PDF を読み、日本語 OCR、記載情報の抽出、翻訳、メールアドレスの墨消しを行う開発版です。文書を外部の推論サービスに送信しません。
 
-## サンプルで試す
+## サンプルを開く
 
-Apple Silicon の Mac で Xcode、Rust stable、uv を用意します。リポジトリのルートで実行してください。
+Apple Silicon の Mac で Xcode と Rust stable を用意し、リポジトリのルートで実行します。
 
 ```sh
-./extraction/setup.sh
-mkdir -p target
+cargo build --locked
 swift examples/sample.swift target/sample.pdf
 ./scripts/dev-app.sh target/sample.pdf
 ```
 
-初回のセットアップとビルドで依存ライブラリと [Ruri v3 30M](https://huggingface.co/cl-nagoya/ruri-v3-30m) をダウンロードします。文書処理時にはローカルのモデルを使います。閲覧と墨消しだけならモデルのセットアップを省略できます。開発用アプリはこの作業ディレクトリの実行ファイルとモデルを参照します。
+別の PDF はウィンドウにドロップするか、⌘O で開きます。ツールバーの左右のボタンでページ一覧とツール欄を隠せます。左右の矢印キーで移動し、⌘＋と⌘−で拡大・縮小します。⌘0 でページ全体に戻ります。
 
-1. **Ruri で抽出** を押します。会社名、契約締結日、契約金額、支払期限が右側に表示されます。
-2. **支払期限** を選びます。2 ページ目の原文と値を見比べてください。
-3. 右側のメールアドレスを選びます。黒い部分が墨消しの対象です。黄色の部分は出力にそのまま残ります。
-4. **別名で PDF を保存** を押し、新しいファイル名を指定します。既存のファイルには書き込めません。
+## モデルを準備する
 
-別の文書は **PDF を開く** で選べます。ターミナルからは `cargo run --locked -- /path/to/document.pdf` でも開けます。
+必要な機能だけセットアップできます。初回はネットワーク接続が必要です。開発用アプリはこの作業ディレクトリのモデルと実行ファイルを参照します。
+
+### 日本語 OCR
+
+[ndlocr-lite-rs](https://github.com/bokuweb/ndlocr-lite-rs) のチェックアウトを指定します。動作確認したリビジョンは `3403e2e2aa885fde94fffc3c00ab10a8bcae7468` です。ビルド後に v2 の ONNX モデルを取得します。
+
+```sh
+./ocr/setup.sh /path/to/ndlocr-lite-rs
+```
+
+**本文** で **このページを OCR** を押します。文字層がある場合は **画像から読み直す** を選べます。読み取り中はシステムの一時領域にページ画像を保存し、通常終了時に削除します。結果はページごとに保持し、文書を開き直すと消えます。PDF に文字層は追加しません。
+
+### 記載情報
+
+uv を用意し、`./extraction/setup.sh` で [Ruri v3 30M](https://huggingface.co/cl-nagoya/ruri-v3-30m) を取得します。
+
+**記載情報** で **記載情報を抽出** を押します。サンプルで **支払期限** を選ぶと 2 ページ目に移動します。抽出には各ページで選択した本文または OCR 結果を使います。文字のないページはスキップします。
+
+### 翻訳
+
+Homebrew の llama.cpp と [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) の Q4_K_M モデルを使います。
+
+```sh
+brew install llama.cpp
+./translation/setup.sh
+```
+
+**翻訳** で **英語へ** または **日本語へ** を選び、**このページを翻訳** を押します。長いページはモデルの入力上限を超えることがあります。訳文は右側で確認・コピーできます。翻訳済み PDF の出力には対応していません。
+
+## 墨消しした PDF を保存する
+
+**墨消し** を開き、ページ上の黄色い部分か右側の候補を選びます。黒い部分が出力時に消えます。もう一度選ぶと解除できます。**別名で PDF を保存** で新しいファイル名を指定します。
+
+本文、OCR、抽出、翻訳は墨消し前の原本を使います。コピーすると原本の情報がクリップボードに残ります。検出漏れや位置ずれがあり得るため、機密文書を配布する前の最終検査には使わないでください。
 
 ## 対応範囲
 
@@ -31,11 +60,11 @@ swift examples/sample.swift target/sample.pdf
 
 ## 検証
 
-PDF の画素テストには Poppler の `pdftoppm` が必要です。
+PDF の画素テストには Poppler の `pdftoppm` が必要です。2 行目以降はモデルを準備してから実行します。
 
 ```sh
 cargo test --locked
-cargo test --locked -- --ignored
+cargo test --locked -- --ignored --test-threads=1
 extraction/.venv/bin/python extraction/test_extract.py
 ```
 

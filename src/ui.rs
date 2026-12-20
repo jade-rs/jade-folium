@@ -1,0 +1,805 @@
+use super::*;
+use icons::icon;
+use std::time::Duration;
+
+const INK: u32 = 0x212427;
+const MUTED: u32 = 0x666c69;
+const LINE: u32 = 0xe3e6e4;
+const HOVER: u32 = 0xf0f2f1;
+const GREEN: u32 = 0x116952;
+const PALE: u32 = 0xe9f5ee;
+pub(super) const LEVELS: [f32; 5] = [1., 1.25, 1.5, 2., 3.];
+
+fn row() -> Div {
+    div().flex().items_center().gap_2()
+}
+fn muted(label: impl IntoElement) -> Div {
+    div().text_color(rgb(MUTED)).text_size(px(12.)).child(label)
+}
+fn heading(label: impl IntoElement) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(label)
+}
+fn separator() -> Div {
+    div().h(px(16.)).w(px(1.)).bg(rgb(LINE))
+}
+fn panel() -> Div {
+    div().flex().flex_col().gap_4().p_5()
+}
+fn spin() -> impl IntoElement {
+    icon("spinner").with_animation(
+        "spin",
+        Animation::new(Duration::from_millis(900)).repeat(),
+        |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
+    )
+}
+
+impl Folium {
+    fn control(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: Action,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(id, label, action, enabled, cx)
+            .when(enabled && self.busy.is_none(), |el| {
+                el.hover(|s| s.bg(rgb(HOVER))).active(|s| s.bg(rgb(LINE)))
+            })
+    }
+    fn button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: Action,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.busy.is_none() && enabled;
+        row()
+            .id(id)
+            .justify_center()
+            .h(px(32.))
+            .px_3()
+            .rounded(px(7.))
+            .flex_none()
+            .font_weight(FontWeight::MEDIUM)
+            .when(!label.is_empty(), |el| el.child(label))
+            .when(!active, |el| el.opacity(0.42))
+            .when(active, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |app, _, _, cx| app.act(action, cx)))
+            })
+    }
+    fn primary(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: Action,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(id, label, action, enabled, cx)
+            .h(px(36.))
+            .bg(rgb(GREEN))
+            .text_color(white())
+            .when(enabled && self.busy.is_none(), |el| {
+                el.hover(|s| s.bg(rgb(0x0e523f)))
+                    .active(|s| s.bg(rgb(0x0d4436)))
+            })
+    }
+    fn tool(
+        &self,
+        name: &'static str,
+        action: Action,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.control(name, "", action, enabled, cx)
+            .w(px(32.))
+            .px_0()
+            .child(icon(name))
+    }
+    fn segment(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: Action,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(id, label, action, true, cx)
+            .flex_1()
+            .px_1()
+            .h(px(28.))
+            .text_size(px(12.))
+            .when(selected, |el| {
+                el.bg(white())
+                    .text_color(rgb(INK))
+                    .shadow_sm()
+                    .hover(|s| s.bg(white()))
+            })
+            .when(!selected, |el| {
+                el.text_color(rgb(MUTED)).hover(|s| s.text_color(rgb(INK)))
+            })
+    }
+    fn header(&self, cx: &Context<Self>) -> Div {
+        let mut bar = row()
+            .h(px(56.))
+            .pl(px(92.))
+            .pr_4()
+            .gap_3()
+            .flex_none()
+            .bg(white())
+            .border_b_1()
+            .border_color(rgb(LINE));
+        if let Some(doc) = &self.doc {
+            bar = bar
+                .child(
+                    self.tool("sidebar", Action::Sidebar, true, cx)
+                        .when(!self.hide_pages, |el| el.bg(rgb(HOVER))),
+                )
+                .child(separator())
+                .child(icon("page").text_color(rgb(MUTED)))
+                .child(
+                    heading(
+                        doc.path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                    .truncate(),
+                );
+        } else {
+            bar = bar
+                .child(icon("mark").size(px(22.)).text_color(rgb(GREEN)))
+                .child(heading("Folium"))
+        }
+        bar = bar.child(
+            div()
+                .h_full()
+                .flex_1()
+                .window_control_area(WindowControlArea::Drag)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+        );
+        if let Some(status) = self.busy {
+            bar = bar.child(row().text_color(rgb(GREEN)).child(spin()).child(status))
+        } else {
+            bar = bar.child(
+                row()
+                    .gap_1()
+                    .child(icon("lock").size(px(14.)).text_color(rgb(MUTED)))
+                    .child(muted("ローカル処理")),
+            )
+        }
+        if self.doc.is_some() {
+            bar = bar
+                .child(
+                    self.control("open", "", Action::Open, true, cx)
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .child(icon("folder"))
+                        .child("開く"),
+                )
+                .child(separator())
+                .child(
+                    self.tool("tools", Action::Tools, true, cx)
+                        .when(!self.hide_tools, |el| el.bg(rgb(HOVER))),
+                );
+        }
+        bar
+    }
+    fn paper(
+        &self,
+        doc: &Document,
+        page: usize,
+        scale: f32,
+        small: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let [w, h] = doc.index.sizes[page];
+        let image = if small {
+            self.pages[page].thumbnail.clone()
+        } else {
+            self.image.clone()
+        };
+        let mut paper = div()
+            .w(px(w * scale))
+            .h(px(h * scale))
+            .flex_none()
+            .relative()
+            .bg(white())
+            .when(small, |e| e.shadow_sm())
+            .when(!small, |e| e.shadow_md());
+        let Some(image) = image else {
+            return paper
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!small && self.busy.is_none(), |el| {
+                    el.child(self.control("retry", "再読み込み", Action::Turn(page), true, cx))
+                })
+                .when(small, |el| el.child(icon("page").text_color(rgb(LINE))));
+        };
+        paper = paper.child(img(image).absolute().inset_0().size_full());
+        for (id, hit) in doc
+            .index
+            .hits
+            .iter()
+            .enumerate()
+            .filter(|(_, hit)| hit.page == page)
+        {
+            let checked = doc.review.selected(id);
+            if !checked && (small || self.hide_tools || self.tab != Tab::Redact) {
+                continue;
+            }
+            let [[x, y], [width, height]] = hit.bounds;
+            let mask = div()
+                .absolute()
+                .left(px(x * scale))
+                .top(px((h - y - height) * scale))
+                .w(px(width * scale))
+                .h(px(height * scale))
+                .bg(if checked { rgb(0) } else { rgba(0xffb02061) });
+            if !small && !self.hide_tools && self.tab == Tab::Redact {
+                paper = paper.child(
+                    mask.id(("mask", id))
+                        .cursor_pointer()
+                        .hover(|s| s.border_1().border_color(rgb(GREEN)))
+                        .on_click(
+                            cx.listener(move |app, _, _, cx| app.act(Action::Toggle(id), cx)),
+                        ),
+                );
+            } else {
+                paper = paper.child(mask)
+            }
+        }
+        paper
+    }
+    fn pages(&self, doc: &Document, cx: &Context<Self>) -> Stateful<Div> {
+        let mut strip = div()
+            .id("pages")
+            .w(px(128.))
+            .flex_none()
+            .bg(rgb(0xf8f9fa))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .py_4()
+            .overflow_y_scroll()
+            .track_scroll(&self.strip);
+        for (i, [w, h]) in doc.index.sizes.iter().copied().enumerate() {
+            let active = i == self.page;
+            let thumb = self.paper(doc, i, (80. / w).min(112. / h), true, cx);
+            strip = strip.child(
+                div()
+                    .id(("page", i))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .items_center()
+                    .py_2()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .p(px(3.))
+                            .border_2()
+                            .rounded(px(6.))
+                            .border_color(if active { rgb(GREEN) } else { rgba(0) })
+                            .when(!active, |el| el.hover(|s| s.border_color(rgb(0xcad0ce))))
+                            .child(thumb),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if active { GREEN } else { MUTED }))
+                            .child((i + 1).to_string()),
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| app.act(Action::Turn(i), cx))),
+            );
+        }
+        strip
+    }
+    fn canvas(&self, doc: &Document, window: &Window, cx: &Context<Self>) -> Div {
+        let view = window.viewport_size();
+        let width = f32::from(view.width)
+            - if self.hide_tools { 0. } else { 352. }
+            - if self.hide_pages { 0. } else { 128. };
+        let height = f32::from(view.height) - 56. - if self.notice.is_some() { 40. } else { 0. };
+        let [w, h] = doc.index.sizes[self.page];
+        let scale = ((width - 64.) / w).min((height - 112.) / h) * LEVELS[self.zoom];
+        let paper = self.paper(doc, self.page, scale, false, cx);
+        let scroll = div()
+            .id(("canvas", self.page * LEVELS.len() + self.zoom))
+            .flex_1()
+            .min_h_0()
+            .overflow_scroll()
+            .child(
+                div()
+                    .w(px(width.max(w * scale + 64.)))
+                    .h(px((height - 60.).max(h * scale + 48.)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(paper),
+            );
+        let nav = row()
+            .gap_1()
+            .p_1()
+            .rounded(px(11.))
+            .bg(white())
+            .border_1()
+            .border_color(rgb(LINE))
+            .shadow_sm()
+            .child(self.tool(
+                "prev",
+                Action::Turn(self.page.saturating_sub(1)),
+                self.page > 0,
+                cx,
+            ))
+            .child(
+                div()
+                    .px_2()
+                    .child(format!("{} / {}", self.page + 1, doc.index.pages)),
+            )
+            .child(self.tool(
+                "next",
+                Action::Turn(self.page + 1),
+                self.page + 1 < doc.index.pages,
+                cx,
+            ))
+            .child(separator())
+            .child(self.tool(
+                "minus",
+                Action::Zoom(self.zoom.saturating_sub(1)),
+                self.zoom > 0,
+                cx,
+            ))
+            .child(
+                self.control("fit", "", Action::Zoom(0), true, cx)
+                    .px_1()
+                    .min_w(px(58.))
+                    .child(if self.zoom == 0 {
+                        "全体".into()
+                    } else {
+                        format!("{}%", (LEVELS[self.zoom] * 100.) as usize)
+                    }),
+            )
+            .child(self.tool(
+                "plus",
+                Action::Zoom(self.zoom + 1),
+                self.zoom + 1 < LEVELS.len(),
+                cx,
+            ));
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(0xeff0f2))
+            .child(scroll)
+            .child(row().justify_center().pb_4().child(nav))
+    }
+    fn tabs(&self, window: &mut Window, cx: &Context<Self>) -> Div {
+        let mut tabs = row()
+            .relative()
+            .gap_0()
+            .h(px(54.))
+            .border_b_1()
+            .border_color(rgb(LINE));
+        for (tab, name, title) in [
+            (Tab::Text, "body", "本文"),
+            (Tab::Fields, "data", "記載情報"),
+            (Tab::Translation, "lang", "翻訳"),
+            (Tab::Redact, "ink", "墨消し"),
+        ] {
+            let color = if self.tab == tab { GREEN } else { MUTED };
+            tabs = tabs.child(
+                self.button(name, "", Action::Tab(tab), true, cx)
+                    .flex_1()
+                    .px_0()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(color))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(icon(name).text_color(rgb(color)))
+                    .child(title),
+            );
+        }
+        let progress = self
+            .tab_changed
+            .map_or(1., |t| (t.elapsed().as_secs_f32() / 0.18).min(1.));
+        if progress < 1. {
+            window.request_animation_frame()
+        }
+        let x = self.tab as usize as f32;
+        let pos = x + (self.previous_tab as usize as f32 - x) * (1. - progress).powi(3);
+        let slot = (352. - 1. - 24.) / 4.;
+        tabs.child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left(px(slot * pos + 6.))
+                .h(px(2.))
+                .w(px(slot - 12.))
+                .bg(rgb(GREEN)),
+        )
+    }
+    fn inspector(&self, doc: &Document, window: &mut Window, cx: &Context<Self>) -> Div {
+        let tabs = self.tabs(window, cx);
+        let page = &self.pages[self.page];
+        let original = &doc.index.texts[self.page];
+        let text = page.text(original);
+        let empty = text.trim().is_empty();
+        let page_no = format!("{} ページ", self.page + 1);
+        let scan = || {
+            self.primary("scan", "", Action::Ocr, true, cx)
+                .child(icon("scan").text_color(white()))
+                .child("このページを OCR")
+        };
+        let mut content = panel();
+        if self.tab != Tab::Redact && doc.review.export().is_some() {
+            content = content.child(
+                div()
+                    .text_size(px(12.))
+                    .rounded_md()
+                    .bg(rgb(0xfff3d9))
+                    .p_3()
+                    .child("本文と訳文には、墨消し前の情報が含まれます。"),
+            );
+        }
+        let mut footer = None;
+        match self.tab {
+            Tab::Text => {
+                content = content.child(row().justify_between().child(heading(page_no)).when(
+                    !empty,
+                    |el| {
+                        el.child(
+                            self.control("copy", "", Action::Copy, true, cx)
+                                .px_2()
+                                .text_color(rgb(MUTED))
+                                .child(icon("copy"))
+                                .child("コピー"),
+                        )
+                    },
+                ));
+                if page.recognized.is_some() && !original.trim().is_empty() {
+                    content = content.child(
+                        row()
+                            .rounded(px(10.))
+                            .bg(rgb(HOVER))
+                            .p(px(3.))
+                            .child(self.segment(
+                                "original",
+                                "PDF 本文",
+                                Action::Source(false),
+                                !page.use_ocr,
+                                cx,
+                            ))
+                            .child(self.segment(
+                                "recognized",
+                                "OCR 結果",
+                                Action::Source(true),
+                                page.use_ocr,
+                                cx,
+                            )),
+                    );
+                }
+                if empty {
+                    content = content
+                        .child(muted("文字層がありません。画像から文字を読み取れます。"))
+                        .child(scan());
+                } else {
+                    content = content.child(div().line_height(px(24.)).child(text.to_owned()));
+                    if page.recognized.is_none() {
+                        footer = Some(
+                            panel()
+                                .gap_2()
+                                .child(
+                                    self.control("scan", "", Action::Ocr, true, cx)
+                                        .border_1()
+                                        .border_color(rgb(LINE))
+                                        .child(icon("scan"))
+                                        .child("画像から読み直す"),
+                                )
+                                .child(muted("日本語 OCR は表示中のページが対象です。")),
+                        );
+                    } else if page.use_ocr {
+                        content = content.child(muted("OCR 結果を使用中。原本と照合してください。"))
+                    }
+                }
+            }
+            Tab::Translation => {
+                content = content
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading(page_no))
+                            .child(muted("Hy-MT3")),
+                    )
+                    .child(
+                        row()
+                            .rounded(px(10.))
+                            .bg(rgb(HOVER))
+                            .p(px(3.))
+                            .child(self.segment(
+                                "en",
+                                "英語へ",
+                                Action::Language(true),
+                                self.english,
+                                cx,
+                            ))
+                            .child(self.segment(
+                                "ja",
+                                "日本語へ",
+                                Action::Language(false),
+                                !self.english,
+                                cx,
+                            )),
+                    );
+                if empty {
+                    content = content
+                        .child(muted("翻訳するには先に文字を読み取ります。"))
+                        .child(scan())
+                } else if let Some(result) = &page.translations[self.english as usize] {
+                    content = content
+                        .child(div().line_height(px(24.)).child(result.clone()))
+                        .child(
+                            self.control("copy", "", Action::Copy, true, cx)
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .child(icon("copy"))
+                                .child("訳文をコピー"),
+                        );
+                } else {
+                    content = content
+                        .child(self.primary(
+                            "translate",
+                            "このページを翻訳",
+                            Action::Translate,
+                            true,
+                            cx,
+                        ))
+                        .child(muted(if page.use_ocr {
+                            "OCR 結果を翻訳します。"
+                        } else {
+                            "原本の本文を翻訳します。"
+                        }))
+                        .child(
+                            div()
+                                .text_color(rgb(MUTED))
+                                .line_height(px(22.))
+                                .child(text.to_owned()),
+                        );
+                }
+            }
+            Tab::Fields => {
+                content = content.child(
+                    row()
+                        .justify_between()
+                        .child(heading("文書全体"))
+                        .child(muted("Ruri")),
+                );
+                let missing = self
+                    .pages
+                    .iter()
+                    .zip(&doc.index.texts)
+                    .filter(|(p, raw)| p.text(raw).trim().is_empty())
+                    .count();
+                if missing > 0 {
+                    content = content.child(muted(format!(
+                        "未読の {missing} ページは対象外です。本文タブで OCR を実行してください。"
+                    )));
+                }
+                if let Some(fields) = &self.fields {
+                    if fields.is_empty() {
+                        content = content.child(muted("該当する項目がありません。"))
+                    }
+                    for (i, f) in fields.iter().enumerate() {
+                        let p = f.page;
+                        content = content.child(
+                            div()
+                                .id(("field", i))
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .when(p == self.page, |el| el.bg(rgb(0xf6f8f6)))
+                                .child(
+                                    row()
+                                        .justify_between()
+                                        .child(muted(f.field.clone()))
+                                        .child(muted(format!("{} ページ", p + 1))),
+                                )
+                                .child(heading(f.value.clone()).mt_1())
+                                .when(
+                                    f.evidence.trim() != format!("{}：{}", f.field, f.value),
+                                    |el| el.child(muted(f.evidence.clone()).mt_1()),
+                                )
+                                .on_click(
+                                    cx.listener(move |app, _, _, cx| app.act(Action::Turn(p), cx)),
+                                ),
+                        );
+                    }
+                } else {
+                    content = content
+                        .child(muted("日付、金額、法人名、氏名を本文から探します。"))
+                        .child(self.primary(
+                            "extract",
+                            "記載情報を抽出",
+                            Action::Extract,
+                            missing < doc.index.pages,
+                            cx,
+                        ));
+                }
+            }
+            Tab::Redact => {
+                let n = doc.review.export().map_or(0, |ids| ids.len());
+                content = content
+                    .gap_2()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading("メールアドレス"))
+                            .child(muted(format!("{} 件", doc.index.hits.len()))),
+                    )
+                    .child(
+                        muted("原本の文字層のみが対象です。OCR 結果と画像内の文字は消せません。")
+                            .mb_2(),
+                    );
+                for (i, hit) in doc.index.hits.iter().enumerate() {
+                    let checked = doc.review.selected(i);
+                    content = content.child(
+                        row()
+                            .id(("hit", i))
+                            .p_3()
+                            .rounded_lg()
+                            .gap_3()
+                            .border_1()
+                            .cursor_pointer()
+                            .bg(rgb(if checked { PALE } else { 0xffffff }))
+                            .border_color(rgb(if checked { GREEN } else { LINE }))
+                            .hover(|s| s.border_color(rgb(GREEN)))
+                            .child(
+                                div()
+                                    .size(px(16.))
+                                    .flex_none()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(0xb4bab6))
+                                    .when(checked, |el| {
+                                        el.bg(rgb(GREEN))
+                                            .border_color(rgb(GREEN))
+                                            .child(icon("check").size(px(14.)).text_color(white()))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(muted(format!("{} ページ", hit.page + 1)))
+                                    .child(heading(hit.text.clone())),
+                            )
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.act(Action::Toggle(i), cx)),
+                            ),
+                    );
+                }
+                let save = self
+                    .primary("save", "", Action::Save, n > 0 && self.image.is_some(), cx)
+                    .child(icon("save").text_color(white()))
+                    .child("別名で PDF を保存");
+                let warning =
+                    "すべてのページを画像化します。保存後は文字の検索・コピーができません。";
+                footer = Some(
+                    panel()
+                        .gap_3()
+                        .child(heading(format!("選択中　{n} 件")))
+                        .child(muted(warning))
+                        .child(save),
+                );
+            }
+        }
+        div()
+            .w(px(352.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(white())
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(div().px_3().child(tabs))
+            .child(
+                div()
+                    .id((
+                        "inspector",
+                        self.tab as usize
+                            + if matches!(self.tab, Tab::Text | Tab::Translation) {
+                                4 * self.page
+                            } else {
+                                0
+                            },
+                    ))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .when_some(footer, |el, f| {
+                el.child(f.border_t_1().border_color(rgb(LINE)))
+            })
+    }
+}
+
+impl Render for Folium {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0xf6f7f5))
+            .text_color(rgb(INK))
+            .text_size(px(13.))
+            .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
+                if let [path] = paths.paths() {
+                    app.open(path.clone(), cx)
+                }
+            }))
+            .child(self.header(cx));
+        if let Some(message) = &self.notice {
+            let (color, label) = match message {
+                Ok(s) => (GREEN, s),
+                Err(s) => (0xa63d1a, s),
+            };
+            root = root.child(
+                row()
+                    .min_h(px(40.))
+                    .px_5()
+                    .justify_between()
+                    .bg(white())
+                    .text_color(rgb(color))
+                    .child(div().flex_1().child(label.clone()))
+                    .child(self.tool("close", Action::Dismiss, true, cx)),
+            );
+        }
+        if let Some(doc) = &self.doc {
+            root.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!self.hide_pages, |el| el.child(self.pages(doc, cx)))
+                    .child(self.canvas(doc, window, cx))
+                    .when(!self.hide_tools, |el| {
+                        el.child(self.inspector(doc, window, cx))
+                    }),
+            )
+        } else {
+            root.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .bg(white())
+                            .rounded_xl()
+                            .shadow_sm()
+                            .p_4()
+                            .child(icon("mark").size(px(44.)).text_color(rgb(GREEN))),
+                    )
+                    .child(heading("PDF をここにドロップ").text_size(px(17.)))
+                    .child(
+                        self.primary("open", "PDF を選択", Action::Open, true, cx)
+                            .px_6(),
+                    )
+                    .child(muted("50 MiB までの PDF に対応")),
+            )
+        }
+    }
+}

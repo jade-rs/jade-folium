@@ -9,11 +9,11 @@ struct Hit: Encodable {
     let page: Int
     let text: String
     let bounds: CGRect
-    enum CodingKeys: CodingKey { case page, text }
 }
 
 struct Inspection: Encodable {
     let pages: Int
+    let sizes: [[CGFloat]]
     let texts: [String]
     let hits: [Hit]
 }
@@ -30,6 +30,7 @@ func inspect(_ document: PDFDocument) throws -> Inspection {
         throw Failure("1〜200ページのPDFを選んでください。")
     }
     var hits: [Hit] = []
+    var sizes: [[CGFloat]] = []
     var texts: [String] = []
     var pixels: CGFloat = 0
     for index in 0..<document.pageCount {
@@ -41,6 +42,7 @@ func inspect(_ document: PDFDocument) throws -> Inspection {
               box.width * box.height <= 6_000_000, pixels <= 160_000_000 else {
             throw Failure("回転や原点のずれがあるページ、またはサイズが大きすぎるPDFには対応していません。")
         }
+        sizes.append([box.width, box.height])
         let text = page.string ?? ""
         texts.append(text)
         let source = text as NSString
@@ -57,13 +59,13 @@ func inspect(_ document: PDFDocument) throws -> Inspection {
             guard hits.count <= 5000 else { throw Failure("メールアドレスの候補が多すぎます。") }
         }
     }
-    return Inspection(pages: document.pageCount, texts: texts, hits: hits)
+    return Inspection(pages: document.pageCount, sizes: sizes, texts: texts, hits: hits)
 }
 
-func raster(_ page: PDFPage, index: Int, hits: [Hit], selected: Set<Int>, preview: Bool) throws -> CGImage {
+func raster(_ page: PDFPage, index: Int, hits: [Hit], selected: Set<Int>, scale: CGFloat = 2) throws -> CGImage {
     let box = page.bounds(for: .cropBox)
-    let width = Int(ceil(box.width * 2))
-    let height = Int(ceil(box.height * 2))
+    let width = Int(ceil(box.width * scale))
+    let height = Int(ceil(box.height * scale))
     guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw rendering }
@@ -74,12 +76,6 @@ func raster(_ page: PDFPage, index: Int, hits: [Hit], selected: Set<Int>, previe
     page.draw(with: .cropBox, to: canvas)
     canvas.restoreGState()
     canvas.setShouldAntialias(false)
-    if preview {
-        canvas.setFillColor(red: 1, green: 0.65, blue: 0, alpha: 0.38)
-        for (id, hit) in hits.enumerated() where hit.page == index && !selected.contains(id) {
-            canvas.fill(hit.bounds)
-        }
-    }
     canvas.setFillColor(gray: 0, alpha: 1)
     for id in selected where hits[id].page == index {
         canvas.fill(hits[id].bounds)
@@ -95,7 +91,7 @@ func export(_ document: PDFDocument, hits: [Hit], selected: Set<Int>) throws -> 
     for index in 0..<document.pageCount {
         try autoreleasepool {
             guard let page = document.page(at: index) else { throw rendering }
-            let image = try raster(page, index: index, hits: hits, selected: selected, preview: false)
+            let image = try raster(page, index: index, hits: hits, selected: selected)
             var box = page.bounds(for: .cropBox)
             pdf.beginPage(mediaBox: &box)
             pdf.draw(image, in: box)
@@ -126,7 +122,26 @@ func run(_ args: [String]) throws -> Data {
     }
     let info = try inspect(document)
     if args == ["inspect"] { return try JSONEncoder().encode(info) }
-    guard let ids = args.last else { throw invalid }
+    if args == ["thumbnails"] {
+        let pictures: [Data] = try info.sizes.enumerated().map { index, size in
+            try autoreleasepool {
+                guard let page = document.page(at: index) else { throw rendering }
+                let image = try raster(page, index: index, hits: [], selected: [], scale: 224 / max(size[0], size[1]))
+                guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw rendering }
+                return data
+            }
+        }
+        return try JSONEncoder().encode(pictures)
+    }
+    guard args.count == 2 else { throw invalid }
+    if args[0] == "image", let index = Int(args[1]), info.sizes.indices.contains(index),
+       let page = document.page(at: index) {
+        let image = try raster(page, index: index, hits: [], selected: [])
+        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw rendering }
+        return png
+    }
+    guard args[0] == "export" else { throw invalid }
+    let ids = args[1]
     var selected = Set<Int>()
     if !ids.isEmpty {
         for value in ids.split(separator: ",", omittingEmptySubsequences: false) {
@@ -134,16 +149,8 @@ func run(_ args: [String]) throws -> Data {
             selected.insert(id)
         }
     }
-    if args.count == 2, args[0] == "export", !selected.isEmpty {
-        return try export(document, hits: info.hits, selected: selected)
-    }
-    guard args.count == 3, args[0] == "preview", let index = Int(args[1]),
-          (0..<info.pages).contains(index), let page = document.page(at: index) else { throw invalid }
-    let image = try raster(page, index: index, hits: info.hits, selected: selected, preview: true)
-    guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-        throw rendering
-    }
-    return png
+    guard !selected.isEmpty else { throw invalid }
+    return try export(document, hits: info.hits, selected: selected)
 }
 
 do {

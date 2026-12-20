@@ -13,10 +13,12 @@ use std::{
 pub struct Hit {
     pub page: usize,
     pub text: String,
+    pub bounds: [[f32; 2]; 2],
 }
 #[derive(Deserialize)]
 pub struct Index {
     pub pages: usize,
+    pub sizes: Vec<[f32; 2]>,
     pub texts: Vec<String>,
     pub hits: Vec<Hit>,
 }
@@ -67,8 +69,16 @@ impl Document {
         })
     }
 }
-pub fn preview(bytes: &[u8], page: usize, ids: &[usize]) -> Result<Vec<u8>> {
-    run(bytes, &["preview", &page.to_string(), &selection(ids)])
+pub fn page_image(bytes: &[u8], page: usize) -> Result<Vec<u8>> {
+    run(bytes, &["image", &page.to_string()])
+}
+pub fn thumbnails(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let pages: Vec<String> = serde_json::from_slice(&run(bytes, &["thumbnails"])?)?;
+    pages
+        .iter()
+        .map(|data| Ok(STANDARD.decode(data)?))
+        .collect()
 }
 fn selection(ids: &[usize]) -> String {
     ids.iter()
@@ -135,6 +145,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires ocr/setup.sh"]
+    fn ocr_sample() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let doc = sample(dir.path())?;
+        let scan = dir.path().join("scan.pdf");
+        save(&doc.source, &scan, &[0])?;
+        let scan = Document::open(scan)?;
+        assert!(scan.index.texts[0].is_empty());
+        let text = crate::ocr::recognize(&page_image(&scan.source, 0)?)?;
+        assert!(text.contains("業務委託契約書") && text.contains("120,000"));
+        assert!(!text.contains("contact"));
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires extraction/setup.sh"]
     fn extract_japanese_fields_from_pdf() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -161,6 +186,10 @@ mod tests {
         let mut doc = sample(dir.path())?;
         let path = doc.path.clone();
         assert_eq!(doc.index.pages, 2);
+        let thumbs = thumbnails(&doc.source)?;
+        assert_eq!(thumbs.len(), 2);
+        assert!(thumbs.iter().all(|png| png.starts_with(b"\x89PNG")));
+        assert_ne!(thumbs[0], thumbs[1]);
         assert_eq!(doc.index.hits[0].text, "contact@example.com");
         assert_eq!(doc.index.hits[1].page, 1);
         doc.review.toggle(0);
