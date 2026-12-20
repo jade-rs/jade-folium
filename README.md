@@ -76,7 +76,7 @@ brew install llama.cpp
 swift examples/revision.swift target/revision.pdf
 ```
 
-PDF の文字層と 144 dpi の描画を比較します。画像だけのページでは見た目の変化を判定し、OCR や非表示のメタデータの比較は行いません。同じようなページが続く場合は左右の対応も確認してください。
+PDF の文字層と 144 dpi の描画を比較します。文字を抽出できないページでは NDLOCR-Lite で行を読み、変更前と変更後の文字を表示します。OCR が失敗した場合は画面に通知し、両文書の文字層と画像だけで比較します。OCR の誤認識や、文字層と画像が混在するページの読み落としに注意してください。非表示のメタデータは比較しません。同じようなページが続く場合は左右の対応も確認してください。
 
 ## 複数の PDF を一括処理する
 
@@ -126,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- |
 | [folium](crates/folium/src/lib.rs) | `Book` がページ単位の処理結果を保持し、一括処理と保存を担当 |
 | [folium-pdf](crates/folium-pdf/src/lib.rs) | `Document::open`、`page_image`、`thumbnails`、`Review`、墨消し用の `save_masks`、検査結果付きの `save_with_report`、再検査用の `inspect_masks`、`translated_pdf` |
-| [folium-compare](crates/folium-compare/src/lib.rs) | `compare` が 2 つの `Document` から差分ページと変更行を取得 |
+| [folium-compare](crates/folium-compare/src/lib.rs) | `compare` で差分ページと変更行を取得。`compare_with_ocr` に `&Ocr` を渡すとスキャンも認識 |
 | [folium-batch](crates/folium-batch/src/lib.rs) | `Checkpoint` で再開状態を保存・復元。`Queue::pending` で次の入力を取得し、`folium::files::process_file` の結果を `record` で記録。`save_report` で JSON を保存 |
 | [folium-ocr](crates/folium-ocr/src/lib.rs) | `Ocr::recognize` が PNG とページ寸法から行を取得 |
 | [folium-translate](crates/folium-translate/src/lib.rs) | `Translator::translate` で文字列、`translate_lines` で位置付きの行を翻訳 |
@@ -163,5 +163,9 @@ cargo test --locked --test review --test search --test removal --test compare --
 | [除去後検査](specs/removal.qnt) | サンプル PDF の保存成否、指定位置の再検査、上書き拒否、原本の保持 |
 | [文書比較](specs/compare.qnt) | ページ対応、行の追加・削除、画像と印影の変更 |
 | [一括処理](specs/batch.qnt) | 次の入力位置、失敗や中断を含むファイル別のレポート状態 |
+| [スキャン比較](specs/compare_scan.qnt) | OCR 有無でのページ対応、金額変更と追加条項の認識 |
+| [100 件の一括処理](specs/volume.qnt) | 33 件での中断・復元、残り 67 件の処理、合計 200 ページ、完了時の再開データ削除 |
+
+後半 2 件の実ファイル検証には OCR の準備後に `./scripts/verify-tenkei.sh --full` を実行します。メモリは `python3 scripts/memory.py` で別途測定します。[測定条件と結果](docs/memory.md) を参照してください。
 
 各仕様は固定した操作列を対象にします。モデルによる検出漏れや OCR の精度は、この一致だけでは評価できません。

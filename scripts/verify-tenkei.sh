@@ -6,10 +6,12 @@ quint test specs/search.qnt --match='^navigationTest$' --seed=1 --out-itf=specs/
 quint test specs/removal.qnt --match='^removalTest$' --seed=1 --out-itf=specs/removal.itf.json
 quint test specs/compare.qnt --match='^compareTest$' --seed=1 --out-itf=specs/compare.itf.json
 quint test specs/batch.qnt --match='^batchTest$' --seed=1 --out-itf=specs/batch.itf.json
+quint test specs/compare_scan.qnt --match='^scanTest$' --seed=1 --out-itf=specs/compare_scan.itf.json
+quint test specs/volume.qnt --match='^volumeTest$' --seed=1 --out-itf=specs/volume.itf.json
 # Drop only volatile generator metadata so a second run leaves the checkout clean.
 node <<'JS'
 const fs = require("node:fs");
-for (const name of ["review", "search", "removal", "compare", "batch"]) {
+for (const name of ["review", "search", "removal", "compare", "batch", "compare_scan", "volume"]) {
   const path = `specs/${name}.itf.json`;
   const trace = JSON.parse(fs.readFileSync(path, "utf8"));
   delete trace["#meta"].timestamp;
@@ -18,3 +20,6 @@ for (const name of ["review", "search", "removal", "compare", "batch"]) {
 }
 JS
 cargo test --locked --test review --test search --test removal --test compare --test batch
+if [ "${1:-}" = "--full" ]; then
+  cargo test --locked --test compare_scan --test volume -- --ignored --test-threads=1
+fi
