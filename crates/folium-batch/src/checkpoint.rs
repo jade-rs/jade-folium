@@ -98,7 +98,13 @@ fn validate(queue: &Queue, directory: Option<&Path>) -> Result<()> {
                 (_, Outcome::Failed)
                     | (Task::Inspect, Outcome::Inspected { .. })
                     | (Task::Ocr, Outcome::Recognized { .. })
-                    | (Task::English | Task::Japanese, Outcome::Translated { .. })
+                    | (
+                        Task::English
+                            | Task::Japanese
+                            | Task::EnglishCompact
+                            | Task::JapaneseCompact,
+                        Outcome::Translated { .. }
+                    )
             )),
         "再開用の処理結果が不正です"
     );

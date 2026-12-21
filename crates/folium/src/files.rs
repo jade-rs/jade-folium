@@ -16,6 +16,8 @@ pub fn output_name(input: &Path, task: Task, index: usize) -> Option<PathBuf> {
         Task::Ocr => "ocr.txt",
         Task::English => "en.pdf",
         Task::Japanese => "ja.pdf",
+        Task::EnglishCompact => "en-compact.pdf",
+        Task::JapaneseCompact => "ja-compact.pdf",
     };
     let mut name = std::ffi::OsString::from(format!("{:03}-", index + 1));
     name.push(input.file_stem().unwrap_or_default());
@@ -75,7 +77,12 @@ pub fn process_book(
             .context("OCR 結果を保存できません")?;
         Ok(Outcome::Recognized { pages, lines })
     } else {
-        let lang = if task == Task::English {
+        book.set_translation_model(if task.is_compact() {
+            crate::TranslationModel::Compact
+        } else {
+            crate::TranslationModel::Standard
+        });
+        let lang = if task.with_compact(false) == Task::English {
             Language::English
         } else {
             Language::Japanese

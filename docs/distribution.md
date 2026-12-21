@@ -13,6 +13,7 @@ Apple Silicon の Mac で Xcode と Rust を使い、リポジトリのルート
 - インストール先は `/Applications/Folium.app` です。アプリには閲覧・編集用の PDFKit ヘルパーと `Contents/MacOS` 配下の `folium-cli`、`folium-run`、`folium-mcp` が入ります。
 - 更新時は同じパッケージ識別子 `rs.jade.folium.pkg` とアプリ識別子 `rs.jade.folium` を維持し、上位のバージョンを指定します。アプリのバンドルを置換し、移動先の探索は行いません。
 - モデルと実行環境は含めません。配布版の参照先は `/Library/Application Support/Folium/` 配下の `ocr/runtime/`、`translation/`、`extraction/` です。[開発環境の構成](../README.md#モデルを準備する) に合わせ、配布先で起動できる実行環境を管理者が用意します。Python 仮想環境や共有ライブラリには開発機の絶対パスが残ることがあります。
+- 翻訳用には `translation/` に `llama-completion` と、使用するモデルの実体（標準 `Hy-MT3-1.8B-Q4_K_M.gguf`、軽量 `Hy-MT3-1.8B.i1-IQ3_XS.gguf`）を置きます。軽量版は `--override-kv` が必要です。開発用のホームディレクトリへのリンクは配布できません。
 - 発行者の公開鍵は同じディレクトリの `issuer.pub` です。ユーザーのライセンスとバッチの再開データはホームディレクトリに分かれています。[署名形式と信頼する鍵の配置](../crates/folium-license/README.md) を参照してください。
 
 ## 検証範囲

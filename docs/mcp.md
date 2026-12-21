@@ -24,6 +24,12 @@
 | `folium_en` | 全ページを英語に翻訳して PDF に保存 |
 | `folium_ja` | 全ページを日本語に翻訳して PDF に保存 |
 
+翻訳のときだけ `arguments.model` に `standard`（既定）または `compact` を指定できます。モデルを切り替えるときは新しい処理 ID を使います。
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"folium_en","arguments":{"id":"draft-01","input":"sample.pdf","model":"compact"}}}
+```
+
 5. 入力先に `sample.pdf` を置き、`folium_inspect` を実行します。次の例は [tools/call](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) のリクエストです。
 
 ```json

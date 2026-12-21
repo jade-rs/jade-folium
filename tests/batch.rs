@@ -143,3 +143,26 @@ fn checkpoint_is_private_exclusive_and_removed_on_completion() -> anyhow::Result
     assert!(store.load().is_err());
     Ok(())
 }
+
+#[test]
+fn compact_translation_survives_restart() -> anyhow::Result<()> {
+    for (task, name) in [
+        (Task::EnglishCompact, "en-compact"),
+        (Task::JapaneseCompact, "ja-compact"),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let mut queue = Queue::new(task, vec![root.join("a.pdf"), root.join("b.pdf")]);
+        queue.record(Outcome::Translated { pages: 2 });
+        Checkpoint::open(root)?.save(&queue, Some(root))?;
+        let (resumed, _) = Checkpoint::open(root)?.load()?.unwrap();
+        assert_eq!(resumed.task(), task);
+        assert_eq!(resumed.pending(), queue.pending());
+        assert_eq!(serde_json::to_value(task)?, name);
+        assert_eq!(
+            folium::files::output_name(resumed.pending().unwrap(), task, 1).unwrap(),
+            PathBuf::from(format!("002-b-{name}.pdf"))
+        );
+    }
+    Ok(())
+}

@@ -29,6 +29,10 @@ target/release/folium-run "$work/in" "$work/out" < "$work/jobs.jsonl"
 | ocr | 全ページの文字認識 | 001-source-ocr.txt |
 | en | 英訳、文字層がないページは先に OCR | 001-source-en.pdf |
 | ja | 和訳、文字層がないページは先に OCR | 001-source-ja.pdf |
+| en-compact | 軽量版で英訳、必要時に OCR | 001-source-en-compact.pdf |
+| ja-compact | 軽量版で和訳、必要時に OCR | 001-source-ja-compact.pdf |
+
+Rust SDK では `Operation::EnCompact` と `Operation::JaCompact` が対応します。モデルを変更する場合は新しい処理 ID を指定します。
 
 [モデルの準備](../README.md#モデルを準備する) は OCR と翻訳の実行前に行います。出力には機密情報が残り得るため、共有前に内容を確認してください。
 

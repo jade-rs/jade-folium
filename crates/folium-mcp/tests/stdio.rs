@@ -68,6 +68,16 @@ fn replay_mcp_session() -> anyhow::Result<()> {
             "unknown" => method = "missing",
             "badTool" => params["name"] = json!("folium_other"),
             "override" => params["arguments"]["operation"] = json!("ocr"),
+            "modelOnInspect" => params["arguments"]["model"] = json!("compact"),
+            "invalidModel" | "missingCompactInput" => {
+                params["name"] = json!("folium_en");
+                params["arguments"]["input"] = json!("missing.pdf");
+                params["arguments"]["model"] = if op == "invalidModel" {
+                    json!("other")
+                } else {
+                    json!("compact")
+                };
+            }
             "escape" => params["arguments"]["input"] = json!("../outside.pdf"),
             "inspect" => (),
             "oversize" | "malformed" => id = Value::Null,
@@ -121,7 +131,15 @@ fn replay_mcp_session() -> anyhow::Result<()> {
                 .map(|tool| {
                     assert_eq!(tool["inputSchema"]["required"], json!(["id", "input"]));
                     assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-                    tool["name"].as_str().unwrap()
+                    let name = tool["name"].as_str().unwrap();
+                    let model = &tool["inputSchema"]["properties"]["model"];
+                    if matches!(name, "folium_en" | "folium_ja") {
+                        assert_eq!(model["enum"], json!(["standard", "compact"]));
+                        assert_eq!(model["default"], "standard");
+                    } else {
+                        assert!(model.is_null());
+                    }
+                    name
                 })
                 .collect::<Vec<_>>();
             assert_eq!(

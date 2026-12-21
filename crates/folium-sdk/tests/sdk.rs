@@ -120,3 +120,28 @@ fn verify_artifact_before_replay() -> Result<()> {
     assert_eq!(fs::read(&path)?, b"changed");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires translation/setup.sh compact"]
+fn compact_job_replay_keeps_model_identity() -> Result<()> {
+    let dir = fixture()?;
+    let output = dir.path().join("out");
+    let ws = Workspace::new(&dir.path().join("in"), &output)?;
+    let mut req = Request {
+        operation: Operation::EnCompact,
+        ..request()
+    };
+    let report = ws.execute(&req)?;
+    let artifact = report.artifact.as_ref().unwrap();
+    assert_eq!(artifact, std::path::Path::new("001-source-en-compact.pdf"));
+    let path = output.join(&req.id).join(artifact);
+    let pdf = folium::pdf::Document::open(&path)?;
+    assert_eq!(pdf.index.pages, 2);
+    assert!(pdf.index.texts[0].contains("120,000"));
+    let inode = path.metadata()?.ino();
+    assert_eq!(ws.execute(&req)?, report);
+    req.operation = Operation::En;
+    assert!(ws.execute(&req).is_err());
+    assert_eq!(path.metadata()?.ino(), inode);
+    Ok(())
+}

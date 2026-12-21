@@ -13,6 +13,26 @@ pub enum Task {
     Ocr,
     English,
     Japanese,
+    #[serde(rename = "en-compact")]
+    EnglishCompact,
+    #[serde(rename = "ja-compact")]
+    JapaneseCompact,
+}
+
+impl Task {
+    pub fn is_compact(self) -> bool {
+        matches!(self, Self::EnglishCompact | Self::JapaneseCompact)
+    }
+
+    pub fn with_compact(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (Self::English, true) => Self::EnglishCompact,
+            (Self::Japanese, true) => Self::JapaneseCompact,
+            (Self::EnglishCompact, false) => Self::English,
+            (Self::JapaneseCompact, false) => Self::Japanese,
+            _ => self,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

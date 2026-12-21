@@ -24,6 +24,10 @@ pub enum Operation {
     Ocr,
     En,
     Ja,
+    #[serde(rename = "en-compact")]
+    EnCompact,
+    #[serde(rename = "ja-compact")]
+    JaCompact,
 }
 
 impl From<Operation> for Task {
@@ -33,6 +37,8 @@ impl From<Operation> for Task {
             Operation::Ocr => Self::Ocr,
             Operation::En => Self::English,
             Operation::Ja => Self::Japanese,
+            Operation::EnCompact => Self::EnglishCompact,
+            Operation::JaCompact => Self::JapaneseCompact,
         }
     }
 }

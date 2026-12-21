@@ -115,19 +115,28 @@ fn dispatch(workspace: &Workspace, phase: &mut Phase, msg: Value) -> Option<Valu
         "initialize" => return Some(error(id, -32600, "Already initialized")),
         _ if !matches!(phase, Phase::Ready) => return Some(error(id, -32002, "Not initialized")),
         "tools/list" if params.get("cursor").is_none() => {
-            let tools = TOOLS.map(|(op, description)| json!({
-                "name":format!("folium_{op}"),
-                "description":description,
-                "inputSchema":{
-                    "type":"object",
-                    "properties":{
-                        "id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"再送時にも使う処理 ID"},
-                        "input":{"type":"string","minLength":1,"description":"入力ディレクトリ内の PDF の相対パス"}
-                    },
-                    "required":["id","input"],
-                    "additionalProperties":false
+            let tools = TOOLS.map(|(op, description)| {
+                let mut tool = json!({
+                    "name":format!("folium_{op}"),
+                    "description":description,
+                    "inputSchema":{
+                        "type":"object",
+                        "properties":{
+                            "id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"再送時にも使う処理 ID"},
+                            "input":{"type":"string","minLength":1,"description":"入力ディレクトリ内の PDF の相対パス"}
+                        },
+                        "required":["id","input"],
+                        "additionalProperties":false
+                    }
+                });
+                if matches!(op, "en" | "ja") {
+                    tool["inputSchema"]["properties"]["model"] = json!({
+                        "type":"string", "enum":["standard","compact"],"default":"standard",
+                        "description":"Hy-MT3 の標準版または軽量版"
+                    });
                 }
-            }));
+                tool
+            });
             json!({"tools":tools})
         }
         "tools/list" => return Some(error(id, -32602, "Invalid cursor")),
@@ -143,7 +152,16 @@ fn dispatch(workspace: &Workspace, phase: &mut Phase, msg: Value) -> Option<Valu
             if !args.is_object() || args.get("operation").is_some() {
                 return Some(error(id, -32602, "Invalid arguments"));
             }
-            args["operation"] = json!(op);
+            let model = args.as_object_mut().unwrap().remove("model");
+            args["operation"] = match model {
+                None => json!(op),
+                Some(Value::String(model)) if matches!(op, "en" | "ja") => match model.as_str() {
+                    "standard" => json!(op),
+                    "compact" => json!(format!("{op}-compact")),
+                    _ => return Some(error(id, -32602, "Invalid model")),
+                },
+                _ => return Some(error(id, -32602, "Invalid arguments")),
+            };
             let Ok(request) = serde_json::from_value(args) else {
                 return Some(error(id, -32602, "Invalid arguments"));
             };

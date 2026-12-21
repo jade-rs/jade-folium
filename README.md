@@ -38,12 +38,15 @@ uv を用意し、`./extraction/setup.sh` で [Ruri v3 30M](https://huggingface.
 
 ### 翻訳
 
-Homebrew の llama.cpp（`--load-mode none` 対応版）と [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) の Q4_K_M モデルを使います。入力の長さに応じて推論用メモリを調整します。[メモリ使用量の比較と再現手順](docs/translation-memory.md) を参照してください。
+Homebrew の llama.cpp（`--load-mode none` 対応版）と [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) を使います。標準は Q4_K_M です。メモリを節約したい場合は [IQ3_XS](https://huggingface.co/mradermacher/Hy-MT3-1.8B-i1-GGUF) を選べます。入力の長さに応じて推論用メモリを調整します。[メモリ使用量の比較と再現手順](docs/translation-memory.md) を参照してください。
 
 ```sh
 brew install llama.cpp
-./translation/setup.sh
+./translation/setup.sh          # 標準 Q4
+./translation/setup.sh compact  # 軽量 IQ3
 ```
+
+必要なモデルだけを準備できます。**翻訳** では **標準 Q4** と **軽量 IQ3** を切り替えられます。ページごとの訳はモデルと出力言語ごとに保持します。保存には選択中のモデルで全ページの処理が必要です。軽量版では「請求書番号」が「督促状番号」に相当する英語になる例がありました。契約書には標準版を推奨します。どちらでも金額や義務の主体を原文と照合してください。
 
 **翻訳** で **英語へ** または **日本語へ** を選び、**全ページを翻訳** を押します。文字層がないページでは自動で OCR を実行します。**このページを翻訳** で 1 ページずつ試すこともできます。処理中に **停止** を押すと現在のページを終えて止まります。同じ文書を開いている間は、再実行時に処理済みの結果を使います。
 
@@ -87,7 +90,7 @@ PDF の文字層と 144 dpi の描画を比較します。文字を抽出でき�
 ```
 
 - 「PDF 検査」は総ページ数、文字を抽出できないページ数、文字層のメール候補数を集計します。画像内の文字は対象外です。候補が 0 件でも除去の成功は判断できません。
-- 「OCR」は改ページ文字で区切った `001-sample-ocr.txt` を保存します。「英訳」「和訳」は `001-sample-en.pdf`、`001-sample-ja.pdf` のように連番付きで保存します。既存ファイルは上書きせず、その分を失敗として次へ進みます。
+- 「OCR」は改ページ文字で区切った `001-sample-ocr.txt` を保存します。「英訳」「和訳」は `001-sample-en.pdf`、`001-sample-ja.pdf` のように連番付きで保存します。英訳・和訳で「軽量版に変更」を選ぶと末尾は `-en-compact.pdf`、`-ja-compact.pdf` になります。再開時は保存したモデルを使います。既存ファイルは上書きせず、その分を失敗として次へ進みます。
 - 中断すると処理中のファイルを終えて停止します。アプリを終了しても、次回の「一括処理」で「続きから再開」を押すと失敗分を含む処理済みファイルを飛ばします。未処理のファイルは元のパスから読み直します。再開までに内容を差し替えないでください。
 - 「レポートを保存」で入力順の番号、処理状態、集計値を `batch.json` に保存します。中断時には未処理分も含みます。どちらの JSON にもファイル名や原文は入りません。
 
@@ -113,10 +116,11 @@ target/debug/folium compare-ocr target/sample.pdf target/revision.pdf
 mkdir -p target/out
 target/debug/folium ocr target/out target/sample.pdf
 target/debug/folium en target/out target/sample.pdf
+target/debug/folium en-compact target/out target/sample.pdf
 target/debug/folium license status
 ```
 
-`inspect`、`ocr`、`en`、`ja` は GUI の一括処理と同じ関数で処理します。結果は入力順に 1 ファイル 1 行の JSON です。CLI は再開データを保存しません。`compare` は差分ごとに変更前後のページ番号と増減した行数を出力します。差分がなければ出力は空です。`compare-ocr` は文字層のないページを OCR し、認識エラー時は処理を終了します。終了コードは成功が 0、個別ファイルの失敗が 1、引数不正や処理全体の失敗が 2 です。
+`inspect`、`ocr`、`en`、`ja`、`en-compact`、`ja-compact` は GUI の一括処理と同じ関数で処理します。結果は入力順に 1 ファイル 1 行の JSON です。CLI は再開データを保存しません。`compare` は差分ごとに変更前後のページ番号と増減した行数を出力します。差分がなければ出力は空です。`compare-ocr` は文字層のないページを OCR し、認識エラー時は処理を終了します。終了コードは成功が 0、個別ファイルの失敗が 1、引数不正や処理全体の失敗が 2 です。
 
 `folium license activate 発行済み.json` で登録・更新、`folium license status` で確認、`folium license remove` で端末の登録を削除します。既存の PDF 機能はライセンスの状態に関係なく利用できます。[ライセンスの仕様](crates/folium-license/README.md) と [社内配布パッケージの作成・検証](docs/distribution.md) を参照してください。
 
@@ -146,6 +150,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+軽量版を使う場合は `book.set_translation_model(folium::TranslationModel::Compact);` を翻訳前に呼びます。翻訳のみなら `folium_translate::Translator::default().with_model(folium_translate::TranslationModel::Compact)` で選択します。
 
 全ページを強制的に画像から読む場合は翻訳前に `book.ocr_all()?` を呼びます。ページ番号は 0 始まりです。`book.run(Operation::Ocr, 0..2, |page| ...)` では各ページの開始前に進捗を受け取り、`false` を返すと中断できます。`book.extract()?` は現在の本文から項目を抽出します。
 

@@ -9,7 +9,7 @@ use serde_json::json;
 use std::{ffi::OsString, path::Path, process::ExitCode};
 
 const HELP: &str = "folium inspect PDF...
-folium ocr|en|ja OUTPUT_DIR PDF...
+folium ocr|en|ja|en-compact|ja-compact OUTPUT_DIR PDF...
 folium compare|compare-ocr BEFORE.pdf AFTER.pdf
 folium license status|remove
 folium license activate LICENSE.json
@@ -63,10 +63,14 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         ("inspect", [_, ..]) => (Task::Inspect, None, rest),
-        ("ocr" | "en" | "ja", [out, paths @ ..]) if !paths.is_empty() => {
+        ("ocr" | "en" | "ja" | "en-compact" | "ja-compact", [out, paths @ ..])
+            if !paths.is_empty() =>
+        {
             let task = match command {
                 "ocr" => Task::Ocr,
                 "en" => Task::English,
+                "en-compact" => Task::EnglishCompact,
+                "ja-compact" => Task::JapaneseCompact,
                 _ => Task::Japanese,
             };
             ensure!(
