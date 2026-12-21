@@ -1,0 +1,54 @@
+diff --git a/common/common.cpp b/common/common.cpp
+index c5db228..940811b 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -6,2 +6,4 @@
+ #include "common.h"
++#include "chat.h"
++#include <cstdlib>
+
+@@ -1290,2 +1292,27 @@ common_init_result::common_init_result(common_params & params, bool model_only)
+
++    // Only Folium's bounded single-turn translation. Measure the rendered
++    // prompt before allocating the KV cache. Retries keep the full output
++    // budget and the caller checks for an end-of-generation marker.
++    if (std::getenv("FOLIUM_HY_MT3") && params.single_turn && params.use_jinja &&
++        params.system_prompt.empty() && !params.prompt.empty() && params.n_predict > 0 &&
++        params.n_ctx > 0 && params.n_ctx <= 16384 && params.path_prompt_cache.empty()) {
++        const auto tmpl = common_chat_templates_init(model, params.chat_template);
++        common_chat_templates_inputs in;
++        in.use_jinja = true;
++        in.add_generation_prompt = true;
++        in.force_pure_content = params.force_pure_content_parser;
++        in.messages.emplace_back();
++        in.messages.back().role = "user";
++        in.messages.back().content = params.prompt;
++        const auto text = common_chat_templates_apply(tmpl.get(), in).prompt.str();
++        const size_t tokens = common_tokenize(vocab, text, true, true).size();
++        if (tokens < cparams.n_ctx) {
++            if (std::getenv("FOLIUM_FIRST_PASS") && params.n_ctx < 16384) {
++                params.n_predict = std::min(params.n_predict, int(3 * tokens + 64));
++            }
++            const size_t needed = tokens + params.n_predict + 8;
++            cparams.n_ctx = std::min<size_t>(cparams.n_ctx, ((needed + 255) / 256) * 256);
++        }
++    }
++
+     // these decision models return a score for each token via the embeddings output
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index bc93c6f..7f8b853 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -12,2 +12,3 @@
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+@@ -1220,2 +1221,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+                 buft_list = buft_list_input;
++                // Hy-MT3 ties its input embedding and output projection. Prefer
++                // the same device for both, subject to the usual op checks.
++                if (get_arch() == LLM_ARCH_HUNYUAN_DENSE && tn.tensor == LLM_TENSOR_TOKEN_EMBD &&
++                    std::getenv("FOLIUM_HY_MT3") && buft_list_output) {
++                    buft_list = buft_list_output;
++                }
+                 break;

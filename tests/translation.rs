@@ -110,3 +110,39 @@ fn compact_bidirectional_and_layout() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn short_first_pass_retries_with_full_generation_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("Hy-MT3-1.8B-Q4_K_M.gguf"), b"")?;
+    let runner = root.join("llama-completion");
+    fs::write(
+        &runner,
+        r#"#!/bin/sh
+set -eu
+/bin/cat >/dev/null
+test "$FOLIUM_HY_MT3" = 1
+case "$*" in
+  *"--ctx-size 1024 --predict 512"*)
+    test "$FOLIUM_FIRST_PASS" = 1
+    echo 'partial' ;;
+  *"--ctx-size 2048 --predict 1024"*)
+    test -z "${FOLIUM_FIRST_PASS-}"
+    echo 'full [end of text]' ;;
+  *"--ctx-size 16384 --predict 8192"*)
+    test -z "${FOLIUM_FIRST_PASS-}"
+    echo 'maximum [end of text]' ;;
+  *) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(runner, fs::Permissions::from_mode(0o700))?;
+    let translator = Translator::new(root);
+    assert_eq!(translator.translate("例", English)?, "full");
+    assert_eq!(
+        translator.translate(&"例".repeat(1800), English)?,
+        "maximum"
+    );
+    Ok(())
+}

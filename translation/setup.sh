@@ -23,10 +23,17 @@ digest=bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942
 repo=tencent/Hy-MT3-1.8B-GGUF
 dir=.
 if [ "${1:-standard}" = compact ]; then
+    if ! "$runner" --help 2>&1 | grep -q -- '--override-kv'; then
+        echo 'Update llama.cpp to a version supporting --override-kv' >&2
+        exit 1
+    fi
     repo=mradermacher/Hy-MT3-1.8B-i1-GGUF
     model=Hy-MT3-1.8B.i1-IQ3_XS.gguf
     revision=cd6e3cb93f4c2d90bcc474d1f2fd95ec2d52c2af
     digest=2f2c35982cd49b4ac62d17e4eb76e7c2ef3d543164c2065c9f9f5f76ab9158b9
+fi
+# Leave legacy installations in place. New downloads go to the user's data volume.
+if [ ! -f "$model" ] || [ -L "$model" ]; then
     dir="$HOME/Library/Application Support/Folium/translation"
     mkdir -p "$dir"
 fi

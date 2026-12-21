@@ -32,9 +32,8 @@ impl TranslationModel {
 
 // Only the startup data volume is eligible. Unknown and removable mounts
 // always use eager loading to avoid faults after device removal.
-fn load_mode(model: TranslationModel, path: &Path) -> &'static str {
-    if model == TranslationModel::Compact
-        && let (Ok(data), Ok(file)) = (std::fs::metadata("/System/Volumes/Data"), path.metadata())
+fn load_mode(path: &Path) -> &'static str {
+    if let (Ok(data), Ok(file)) = (std::fs::metadata("/System/Volumes/Data"), path.metadata())
         && data.dev() == file.dev()
     {
         "mmap"
@@ -176,14 +175,19 @@ impl Translator {
             // This pinned conversion declares EOS 3 instead of the official 120020.
             command.args(["--override-kv", "tokenizer.ggml.eos_token_id=int:120020"]);
         }
+        // Stock llama.cpp ignores these. The optional Folium build sizes its
+        // KV cache from the rendered prompt and keeps the full budget on retry.
+        command.env_clear().env("FOLIUM_HY_MT3", "1");
+        if context == initial_context(prompt.len()) && context < MAX_CONTEXT {
+            command.env("FOLIUM_FIRST_PASS", "1");
+        }
         let child = command
-            .env_clear()
             .arg("--model")
             .arg(model)
             .args(["--file", "/dev/stdin", "--no-escape"])
             .args(["--jinja", "--single-turn", "--no-display-prompt"])
             .args(["--offline", "--no-warmup"])
-            .args(["--load-mode", load_mode(self.model, model)])
+            .args(["--load-mode", load_mode(model)])
             .args(["--temp", "0", "-b", "128", "-ub", "128"])
             .arg("--ctx-size")
             .arg(context.to_string())
