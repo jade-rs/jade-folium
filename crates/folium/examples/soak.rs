@@ -2,16 +2,17 @@
 #[cfg(target_os = "macos")]
 mod mac {
     use anyhow::{Result, ensure};
-    use folium::{Book, Language::English, pdf::Document};
+    use folium::{Book, Language::English, TranslationModel, pdf::Document};
     use std::{
         path::Path,
         process::{Command, id},
         time::Instant,
     };
 
-    fn check(path: &Path) -> Result<()> {
+    fn check(path: &Path, model: TranslationModel) -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut book = Book::open(path)?;
+        book.set_translation_model(model);
         ensure!(book.document().source.len() > 10 * 1024 * 1024);
         ensure!(
             book.pages().len() == 2
@@ -52,12 +53,22 @@ mod mac {
 
     pub fn run() -> Result<()> {
         let args: Vec<_> = std::env::args().collect();
-        ensure!(args.len() == 4);
+        ensure!((4..=6).contains(&args.len()));
+        let model = match args.get(4).map(String::as_str) {
+            None | Some("standard") => TranslationModel::Standard,
+            Some("compact") => TranslationModel::Compact,
+            _ => anyhow::bail!("unknown translation model"),
+        };
+        let minimum = args
+            .get(5)
+            .map(|n| n.parse::<usize>())
+            .transpose()?
+            .unwrap_or(1);
         let secs = args[2].parse::<u64>()?;
         let start = Instant::now();
         println!("pid={}", id());
         for i in 1.. {
-            check(Path::new(&args[1]))?;
+            check(Path::new(&args[1]), model)?;
             let mut stats = std::mem::MaybeUninit::<libc::malloc_statistics_t>::uninit();
             // SAFETY: null denotes all zones. Darwin fills the statistics struct.
             let stats = unsafe {
@@ -93,7 +104,7 @@ mod mac {
                 start.elapsed().as_secs_f64(),
                 stats.size_in_use
             );
-            if start.elapsed().as_secs() >= secs || Path::new(&args[3]).exists() {
+            if (i >= minimum && start.elapsed().as_secs() >= secs) || Path::new(&args[3]).exists() {
                 break;
             }
         }

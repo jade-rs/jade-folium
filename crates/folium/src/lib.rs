@@ -22,7 +22,7 @@ pub use folium_translate as translate;
 use layout::{Line, plain_text};
 pub use redaction::Redactions;
 use std::{path::Path, sync::Arc};
-pub use translate::Language;
+pub use translate::{Language, TranslationModel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -53,8 +53,8 @@ impl Content {
 pub struct Page {
     ocr: Option<Arc<Content>>,
     use_ocr: bool,
-    english: Option<Arc<Content>>,
-    japanese: Option<Arc<Content>>,
+    model: TranslationModel,
+    translations: Vec<(TranslationModel, Language, Arc<Content>)>,
 }
 impl Page {
     pub fn has_ocr(&self) -> bool {
@@ -67,10 +67,10 @@ impl Page {
         self.ocr.as_ref().map(|v| v.lines.as_slice())
     }
     fn translated(&self, lang: Language) -> Option<&Content> {
-        match lang {
-            Language::English => self.english.as_deref(),
-            Language::Japanese => self.japanese.as_deref(),
-        }
+        self.translations
+            .iter()
+            .find(|(model, target, _)| *model == self.model && *target == lang)
+            .map(|(_, _, content)| content.as_ref())
     }
     pub fn translation(&self, lang: Language) -> Option<&str> {
         self.translated(lang).map(|v| v.text.as_str())
@@ -81,8 +81,7 @@ impl Page {
     fn switch(&mut self, use_ocr: bool) {
         if use_ocr != self.use_ocr {
             self.use_ocr = use_ocr;
-            self.english = None;
-            self.japanese = None;
+            self.translations.clear();
         }
     }
 }
@@ -103,11 +102,28 @@ impl Book {
 
     pub fn from_document(document: pdf::Document, engines: Engines) -> Self {
         let pdf = Arc::new(document);
-        let pages = vec![Page::default(); pdf.index.pages];
+        let pages = vec![
+            Page {
+                model: engines.translator.model(),
+                ..Page::default()
+            };
+            pdf.index.pages
+        ];
         Self {
             pdf,
             engines: Arc::new(engines),
             pages,
+        }
+    }
+    pub fn translation_model(&self) -> TranslationModel {
+        self.pages
+            .first()
+            .map_or(self.engines.translator.model(), |page| page.model)
+    }
+    /// Keep previously translated pages, but never mix models in an export.
+    pub fn set_translation_model(&mut self, model: TranslationModel) {
+        for page in &mut self.pages {
+            page.model = model;
         }
     }
     pub fn document(&self) -> &pdf::Document {
@@ -206,16 +222,17 @@ impl Book {
             } else {
                 native
             };
-            let translated = self.engines.translator.translate_lines(lines, lang)?;
+            let translated = self
+                .engines
+                .translator
+                .with_model(page.model)
+                .translate_lines(lines, lang)?;
             ensure!(
                 translated.len() == lines.len(),
                 "翻訳結果と原文の行数が一致しません"
             );
-            let output = Some(Arc::new(Content::new(translated)));
-            match lang {
-                Language::English => page.english = output,
-                Language::Japanese => page.japanese = output,
-            }
+            page.translations
+                .push((page.model, lang, Arc::new(Content::new(translated))));
         }
         Ok(())
     }

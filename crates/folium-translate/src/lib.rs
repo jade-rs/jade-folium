@@ -2,7 +2,8 @@ use anyhow::{Context, Result, ensure};
 use folium_layout::Line;
 use std::{
     io::{self, Read, Write},
-    path::PathBuf,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -13,7 +14,37 @@ pub enum Language {
     Japanese,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TranslationModel {
+    #[default]
+    Standard,
+    Compact,
+}
+
+impl TranslationModel {
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Standard => "Hy-MT3-1.8B-Q4_K_M.gguf",
+            Self::Compact => "Hy-MT3-1.8B.i1-IQ3_XS.gguf",
+        }
+    }
+}
+
+// Only the startup data volume is eligible. Unknown and removable mounts
+// always use eager loading to avoid faults after device removal.
+fn load_mode(model: TranslationModel, path: &Path) -> &'static str {
+    if model == TranslationModel::Compact
+        && let (Ok(data), Ok(file)) = (std::fs::metadata("/System/Volumes/Data"), path.metadata())
+        && data.dev() == file.dev()
+    {
+        "mmap"
+    } else {
+        "none"
+    }
+}
+
 pub struct Translator {
+    model: TranslationModel,
     root: PathBuf,
 }
 
@@ -29,7 +60,21 @@ impl Default for Translator {
 impl Translator {
     /// Use a directory containing llama-completion and the Hy-MT3 model.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            model: TranslationModel::Standard,
+        }
+    }
+
+    pub fn model(&self) -> TranslationModel {
+        self.model
+    }
+
+    pub fn with_model(&self, model: TranslationModel) -> Self {
+        Self {
+            root: self.root.clone(),
+            model,
+        }
     }
 
     /// Translate a page while keeping its original line order and bounds.
@@ -67,7 +112,11 @@ impl Translator {
             .map(|(i, line)| format!("[{}] {}", i + 1, line.text.trim()))
             .collect::<Vec<_>>()
             .join("\n");
-        if input.len() <= 8192 {
+        let budget = match self.model {
+            TranslationModel::Standard => 8192,
+            TranslationModel::Compact => 1700,
+        };
+        if input.len() <= budget {
             let result = self.translate(&input, target)?;
             let translated: Option<Vec<_>> = result
                 .lines()
@@ -99,8 +148,15 @@ impl Translator {
     pub fn translate(&self, text: &str, target: Language) -> Result<String> {
         let text = text.trim();
         ensure!(!text.is_empty(), "翻訳するテキストがありません");
-        let model = self.root.join("Hy-MT3-1.8B-Q4_K_M.gguf");
-        ensure!(model.is_file(), "translation/setup.sh を実行してください");
+        let model = self
+            .root
+            .join(self.model.filename())
+            .canonicalize()
+            .with_context(|| match self.model {
+                TranslationModel::Standard => "translation/setup.sh を実行してください",
+                TranslationModel::Compact => "translation/setup.sh compact を実行してください",
+            })?;
+        ensure!(model.is_file(), "翻訳モデルの配置を確認してください");
 
         let language = match target {
             Language::English => "English",
@@ -109,19 +165,25 @@ impl Translator {
         let prompt = format!(
             "Translate the following text into {language}. Note that you should only output the translated result without any additional explanation:\n\n{text}"
         );
-        translate_with_retry(prompt.len(), |context| self.complete(&prompt, context))
+        translate_with_retry(prompt.len(), |context| {
+            self.complete(&model, &prompt, context)
+        })
     }
 
-    fn complete(&self, prompt: &str, context: usize) -> Result<String> {
-        let child = Command::new(self.root.join("llama-completion"))
+    fn complete(&self, model: &Path, prompt: &str, context: usize) -> Result<String> {
+        let mut command = Command::new(self.root.join("llama-completion"));
+        if self.model == TranslationModel::Compact {
+            // This pinned conversion declares EOS 3 instead of the official 120020.
+            command.args(["--override-kv", "tokenizer.ggml.eos_token_id=int:120020"]);
+        }
+        let child = command
             .env_clear()
             .arg("--model")
-            .arg(self.root.join("Hy-MT3-1.8B-Q4_K_M.gguf"))
+            .arg(model)
             .args(["--file", "/dev/stdin", "--no-escape"])
             .args(["--jinja", "--single-turn", "--no-display-prompt"])
             .args(["--offline", "--no-warmup"])
-            // Read weights eagerly. File-backed tensors can raise SIGBUS on page-in.
-            .args(["--load-mode", "none"])
+            .args(["--load-mode", load_mode(self.model, model)])
             .args(["--temp", "0", "-b", "128", "-ub", "128"])
             .arg("--ctx-size")
             .arg(context.to_string())

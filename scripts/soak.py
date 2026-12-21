@@ -60,7 +60,11 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for logs")
     parser.add_argument("--seconds", type=int, default=1800)
     parser.add_argument("--gpu-sampler", type=Path, help="compiled scripts/gpu-sample.c")
+    parser.add_argument("--model", choices=["standard", "compact"], default="standard")
+    parser.add_argument("--min-documents", type=int, default=1)
     args = parser.parse_args()
+    if args.min_documents < 1:
+        parser.error("--min-documents must be positive")
     sampler = args.gpu_sampler.resolve(strict=True) if args.gpu_sampler else None
     if args.seconds < 1:
         parser.error("--seconds must be positive")
@@ -80,7 +84,8 @@ def main():
         with gpu_recording(sampler, output), \
                 (output / "iterations.log").open("x") as log, \
                 (output / "samples.csv").open("x", newline="") as samples:
-            cmd = [binary, pdf, str(args.seconds), output / "stop"]
+            cmd = [binary, pdf, str(args.seconds), output / "stop",
+                   args.model, str(args.min_documents)]
             with subprocess.Popen(cmd, stdout=log, cwd=folder) as worker:
                 print("pid", worker.pid, flush=True)
                 try:
