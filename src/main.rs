@@ -7,7 +7,7 @@ use search::SearchInput;
 
 mod ui;
 use folium::{
-    Book, Language, Operation,
+    Book, Language, Operation, TranslationModel,
     extract::Field,
     pdf::{self, Document},
 };
@@ -82,6 +82,7 @@ enum Action {
     Copy,
     Source(bool),
     Language(bool),
+    Model(TranslationModel),
     Zoom(usize),
     Tab(Tab),
     Sidebar,
@@ -322,6 +323,7 @@ impl Folium {
                 self.tab = t;
             }
             Action::Language(en) => self.english = en,
+            Action::Model(model) => book.set_translation_model(model),
             Action::Zoom(level) => self.zoom = level,
             Action::Turn(page) => self.show(page, cx),
             Action::Toggle(i) => {

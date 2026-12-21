@@ -742,6 +742,30 @@ impl Folium {
                                 cx,
                             )),
                     );
+                let compact = book.translation_model() == TranslationModel::Compact;
+                content = content.child(
+                    row()
+                        .rounded(px(10.))
+                        .bg(rgb(HOVER))
+                        .p(px(3.))
+                        .child(self.segment(
+                            "model-standard",
+                            "標準  Q4",
+                            Action::Model(TranslationModel::Standard),
+                            !compact,
+                            cx,
+                        ))
+                        .child(self.segment(
+                            "model-compact",
+                            "軽量  IQ3",
+                            Action::Model(TranslationModel::Compact),
+                            compact,
+                            cx,
+                        )),
+                );
+                if compact {
+                    content = content.child(muted("軽量版では用語の訳が変わることがあります。保存前に原文と照合してください。"));
+                }
                 let done = book.translated_count(lang);
                 let mut actions = panel().gap_2().child(muted(format!(
                     "翻訳済み　{done} / {} ページ",

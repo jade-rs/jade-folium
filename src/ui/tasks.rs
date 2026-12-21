@@ -200,6 +200,7 @@ impl Folium {
             ("en", "英訳", FileTask::English),
             ("ja", "和訳", FileTask::Japanese),
         ] {
+            let choice = choice.with_compact(task.is_compact());
             tasks = tasks.child(
                 self.button(
                     id,
@@ -309,6 +310,36 @@ impl Folium {
                 .flex_1()
                 .min_h_0()
                 .child(row().justify_between().child(tasks).child(choose))
+                .when(
+                    matches!(
+                        task.with_compact(false),
+                        FileTask::English | FileTask::Japanese
+                    ),
+                    |el| {
+                        let compact = task.is_compact();
+                        el.child(
+                            row()
+                                .child(muted(if compact {
+                                    "Hy-MT3 軽量  IQ3"
+                                } else {
+                                    "Hy-MT3 標準  Q4"
+                                }))
+                                .when(!saved && done == 0, |el| {
+                                    el.child(self.control(
+                                        "switch-model",
+                                        if compact {
+                                            "標準版に変更"
+                                        } else {
+                                            "軽量版に変更"
+                                        },
+                                        Action::Work(Work::Task(task.with_compact(!compact))),
+                                        true,
+                                        cx,
+                                    ))
+                                }),
+                        )
+                    },
+                )
                 .child(muted(detail))
                 .child(muted(
                     "再開用にファイルのパスと進捗をこの Mac に保存し、完了時に削除します。",
