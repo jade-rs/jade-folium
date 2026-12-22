@@ -135,6 +135,12 @@ enum Output {
     case translated([[Line]])
 }
 
+// OCR supplies a single bounding box per line. A tall, narrow box can
+// contain a vertical column. Run the translated baseline down that column.
+func isColumn(_ box: CGRect) -> Bool {
+    box.height >= 2.5 * box.width
+}
+
 func clearLines(_ lines: [Line], in page: CGRect, on canvas: CGContext) throws -> [CGFloat] {
     guard !lines.isEmpty else { return [] }
     guard let pixels = canvas.data?.assumingMemoryBound(to: UInt8.self) else { throw rendering }
@@ -145,11 +151,12 @@ func clearLines(_ lines: [Line], in page: CGRect, on canvas: CGContext) throws -
 
         // The median of samples across the line ignores isolated strokes of ink.
         var samples: [[UInt8]] = [[], [], []]
-        for row in [0.03, 0.97] {
-            let y = box.minY + box.height * CGFloat(row)
-            let py = min(canvas.height - 1, max(0, Int((1 - y / page.height) * CGFloat(canvas.height))))
-            for column in 0..<15 {
-                let x = box.minX + box.width * (CGFloat(column) + 0.5) / 15
+        for edge: CGFloat in [0.03, 0.97] {
+            for i in 0..<15 {
+                let t = (CGFloat(i) + 0.5) / 15
+                let x = box.minX + box.width * (isColumn(box) ? edge : t)
+                let y = box.minY + box.height * (isColumn(box) ? t : edge)
+                let py = min(canvas.height - 1, max(0, Int((1 - y / page.height) * CGFloat(canvas.height))))
                 let px = min(canvas.width - 1, max(0, Int(x / page.width * CGFloat(canvas.width))))
                 let offset = py * canvas.bytesPerRow + px * 4
                 for channel in 0..<3 { samples[channel].append(pixels[offset + channel]) }
@@ -171,9 +178,14 @@ func drawTranslations(_ lines: [Line], foregrounds: [CGFloat], to pdf: CGContext
         let glyphs = CTLineCreateWithAttributedString(text)
         let bounds = CTLineGetBoundsWithOptions(glyphs, []).union(CTLineGetBoundsWithOptions(glyphs, .useGlyphPathBounds))
         guard !bounds.isEmpty else { throw invalid }
-        let box = line.bounds
-        let scale = 0.99 * min(box.width / bounds.width, box.height / bounds.height)
+        var box = line.bounds
         pdf.saveGState()
+        if isColumn(box) && line.text.count > 1 {
+            pdf.translateBy(x: box.minX, y: box.maxY)
+            pdf.rotate(by: -.pi / 2)
+            box = CGRect(x: 0, y: 0, width: box.height, height: box.width)
+        }
+        let scale = 0.99 * min(box.width / bounds.width, box.height / bounds.height)
         pdf.translateBy(x: box.minX - bounds.minX * scale, y: box.midY - bounds.midY * scale)
         pdf.scaleBy(x: scale, y: scale)
         pdf.textMatrix = .identity
