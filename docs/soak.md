@@ -152,3 +152,33 @@ Apple GPU 全体の使用中メモリは 1,649 サンプルで最大 3,156.81 Mi
 | RSS の最大値 | 370.27 | 98.33 |
 
 これらは文書を閉じた時点の値で、処理中のピークや翻訳モデルのメモリは含まない。変更後も 73 件目に 143.31 MiB まで増え、77 件目に 46.5 MiB 付近に戻った。
+
+### 起動ディスクでの 100 件連続試験
+
+2026 年 12 月 22 日に M4、16 GiB で同じ合成スキャンを繰り返した。起動ディスクの一時ディレクトリに OCR と翻訳の実行ファイル、モデル、PDF ヘルパー、計測プログラムを置いた。上記と同じ IQ3_XS と実験用 fork を使った。OCR の時間制限を導入した時点のビルドで、翻訳の時間制限はこの試験の開始後に追加し、別途検証した。
+
+**100 件 200 ページを 1,101.265 秒（18 分 21 秒）で完了した。** 40 件目は 7.142 秒、41 件目は 7.928 秒。すべての文書で OCR、英訳、数値と配置、保存後の再読込を確認した。ps で終了直後の子を 5 回観測したが各 PID とも 1 回のみで、各文書の終了確認で未回収の子や待機の再試行はなかった。別のテストを実行していた外付けディスクの切断をまたいで完走した。
+
+| 対象 | 観測したプロセス数 | 各ピーク RSS の中央値 MiB | 最大 MiB |
+| --- | ---: | ---: | ---: |
+| 親 | 1 | 79.67 | 79.67 |
+| PDF ヘルパー | 194 | 86.91 | 116.50 |
+| NDLOCR-Lite | 200 | 558.82 | 629.03 |
+| Hy-MT3 IQ3_XS | 200 | 945.37 | 955.42 |
+
+[RSS の集計](measurements/rss-fork-local.csv)は ps の観測値で、短時間のプロセスや瞬間的なピークを取り逃がす。各文書の破棄後の親の使用中ヒープは全件 12,624 バイト。物理フットプリントは中央値 37.48 MiB、最大 84.70 MiB。先頭 5 件と末尾 5 件の中央値は 34.95 MiB から 75.13 MiB に上昇し、100 件目は 77.23 MiB だった。終盤の上昇が続くかは未確認。
+
+Apple GPU 全体の使用中メモリは処理中 1,096 サンプルで最大 2,767.75 MiB。開始前と終了後の各 10 秒の中央値は 540.64 MiB と 571.03 MiB（+30.39 MiB）。[5 分ごとの中央値](measurements/gpu-fork-local-5min.csv)は順に 866.53、649.31、715.03、576.59 MiB だった。最終区間は約 201 秒。[各文書の終了後 10 秒](measurements/gpu-fork-local-documents.csv)には次の処理が含まれるため、待機時の比較には先頭と末尾だけを使った。継続的な右肩上がりは見られなかったが、他のアプリ、ビルド、実モデル試験が並行しており、個別プロセスの GPU リークの有無は判断できない。
+
+#### 再現手順
+
+[実験用ビルド](translation-profiles.md)と軽量モデルを準備し、以下を実行する。時間と最低件数の両方を満たすまで続く。ログや一時ファイルを置く起動ディスクの空き容量を確保する。
+
+```sh
+run=$(mktemp -d /private/tmp/folium-soak.XXXXXXXX)
+clang -O2 scripts/gpu-sample.c -framework IOKit -framework CoreFoundation -o "$run/gpu"
+python3 scripts/soak.py "$run/report" --stage-runtime --model compact --seconds 900 --min-documents 100 --gpu-sampler "$run/gpu"
+python3 scripts/soak-rss-summary.py "$run/report"
+python3 scripts/soak-gpu-summary.py "$run/report" "$run/report/gpu.csv"
+python3 scripts/soak-gpu-summary.py "$run/report" "$run/report/gpu.csv" --boundaries --parent
+```
