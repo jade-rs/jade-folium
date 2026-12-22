@@ -50,6 +50,8 @@ brew install llama.cpp
 
 **翻訳** で **英語へ** または **日本語へ** を選び、**全ページを翻訳** を押します。文字層がないページでは自動で OCR を実行します。**このページを翻訳** で 1 ページずつ試すこともできます。処理中に **停止** を押すと現在のページを終えて止まります。同じ文書を開いている間は、再実行時に処理済みの結果を使います。
 
+OCR は 1 ページ 5 分、翻訳は推論 1 回 10 分を超えると子プロセスを停止し、エラーを表示します。長文の再試行は別に計時します。[停止時の動作と検証](docs/worker-exit.md)も参照してください。
+
 翻訳後に **原文と照合・修正** を開くと、原文と訳文を行ごとに確認できます。**修正** で固有名詞などを入力し、**修正を反映** または Enter で確定、Esc でキャンセルします。変更は選択したモデルと言語の訳文に反映されます。原文の変更、文字層と OCR の切り替え、文書の開き直しで未保存の修正は失われます。
 
 全ページの処理後に **翻訳済み PDF を保存** で新しいファイル名を指定します。ページ寸法と順序を保ち、144 dpi の背景画像に、元の行の位置と幅に合わせて選択可能な訳文を配置します。長い訳文は文字が小さくなります。元の書体、リンク、フォーム、ベクター図形の編集機能は保持しません。
@@ -154,6 +156,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 軽量版を使う場合は `book.set_translation_model(folium::TranslationModel::Compact);` を翻訳前に呼びます。翻訳のみなら `folium_translate::Translator::default().with_model(folium_translate::TranslationModel::Compact)` で選択します。
+
+時間制限を変更する場合は `Ocr::with_timeout` と `Translator::with_timeout` に `std::time::Duration` を渡し、`Book::with_engines` で指定します。
 
 全ページを強制的に画像から読む場合は翻訳前に `book.ocr_all()?` を呼びます。`book.source_lines(page)` と `book.pages()[page].translated_lines(lang)` を照合し、`book.correct_translation(page, lang, line, "Aoba Corporation")?` で訳文を 1 行修正できます。ページ番号と行番号は 0 始まりです。`book.run(Operation::Ocr, 0..2, |page| ...)` では各ページの開始前に進捗を受け取り、`false` を返すと中断できます。`book.extract()?` は現在の本文から項目を抽出します。
 

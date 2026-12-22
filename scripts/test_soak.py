@@ -50,6 +50,17 @@ class WorkerLocation(unittest.TestCase):
 
 
 class Summary(unittest.TestCase):
+    def test_rss_groups_by_process_and_handles_pid_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "samples.csv").write_text(
+                "epoch_s,pid,ppid,rss_kib,command\n"
+                "1,3,1,1024,ocr\n1,4,1,4096,ocr\n2,3,1,2048,ocr\n"
+                "3,3,1,0,<defunct>\n4,3,1,6144,(ocr)\n")
+            cmd = [sys.executable, Path(__file__).with_name("soak-rss-summary.py"), folder]
+            rows = subprocess.check_output(cmd, text=True).splitlines()
+            self.assertEqual(rows[1:], ["ocr,3,4.00,6.00"])
+
     def test_parent_samples_match_document_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
