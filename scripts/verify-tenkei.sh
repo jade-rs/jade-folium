@@ -26,5 +26,5 @@ cargo test --locked --test review --test search --test removal --test compare --
 cargo test --locked -p folium-edit -p folium-license -p folium-cli -p folium-sdk -p folium-run -p folium-mcp
 if [ "${1:-}" = "--full" ]; then
   scripts/verify-package.sh
-  cargo test --locked --test compare_scan --test volume -- --ignored --test-threads=1
+  cargo test --locked --test compare --test compare_scan --test volume -- --ignored --test-threads=1
 fi

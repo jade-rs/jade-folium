@@ -2,10 +2,8 @@ use folium::{compare::compare, pdf::Document};
 use serde_json::json;
 use std::{collections::HashMap, fs, process::Command};
 
-#[test]
-fn compare_pdfs_with_inserted_deleted_edited_and_graphical_pages() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let script = dir.path().join("fixture.swift");
+fn fixtures(dir: &std::path::Path, long: bool) -> anyhow::Result<()> {
+    let script = dir.join("fixture.swift");
     fs::write(
         &script,
         r#"
@@ -29,6 +27,19 @@ func write(_ name: String, _ pages: [String]){
     }
     pdf.closePDF()
 }
+if CommandLine.arguments.contains("long") {
+    let a = (1...100).map { "Invoice|ID-\($0)|100" }
+    var b = (1...100).map { "Invoice|ID-\($0)|150" }
+    b[49] = a[49]
+    b.remove(at: 73)
+    b.insert("Invoice|ID-999|100", at: 24)
+    write("a", a)
+    write("b", b)
+    exit(0)
+}
+let forms = ["Invoice|ID-1|100", "Invoice|ID-2|100", "Invoice|ID-3|100"]
+write("forms", forms)
+write("revised", [forms[0], "Invoice|ID-4|100", "Invoice|ID-2|150", forms[2]])
 let base = ["Cover", "Price|100|USD", "*", "End"]
 write("base", base)
 write("copy", base)
@@ -42,13 +53,21 @@ write("stamp", ["Cover|*", "Price|100|USD", "*", "End"])
     assert!(
         Command::new("swift")
             .arg(script)
-            .current_dir(dir.path())
+            .arg(if long { "long" } else { "short" })
+            .current_dir(dir)
             .status()?
             .success()
     );
+    Ok(())
+}
+
+#[test]
+fn compare_pdfs_with_inserted_deleted_edited_and_graphical_pages() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    fixtures(dir.path(), false)?;
     let mut files = HashMap::new();
     for name in [
-        "base", "copy", "insert", "update", "mixed", "image", "stamp",
+        "base", "copy", "insert", "update", "mixed", "image", "stamp", "forms", "revised",
     ] {
         files.insert(
             name,
@@ -70,5 +89,30 @@ write("stamp", ["Cover|*", "Price|100|USD", "*", "End"])
         }));
     }
     tenkei::compare("compare.documents", &expected, &actual).unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "renders 200 pages of repeated forms"]
+fn repeated_forms_keep_invoice_numbers_aligned() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    fixtures(dir.path(), true)?;
+    let a = Document::open(dir.path().join("a.pdf"))?;
+    let b = Document::open(dir.path().join("b.pdf"))?;
+    let changes = compare(&a, &b)?;
+    assert_eq!(changes.len(), 100);
+    for c in changes {
+        match (c.before, c.after) {
+            (None, Some(24)) => assert_eq!(c.added, ["Invoice", "ID-999", "100"]),
+            (Some(73), None) => assert_eq!(c.removed, ["Invoice", "ID-74", "100"]),
+            (Some(i), Some(j)) => {
+                assert_ne!(i, 49);
+                assert_eq!(j, i + usize::from((24..73).contains(&i)));
+                assert_eq!(c.removed, ["100"]);
+                assert_eq!(c.added, ["150"]);
+            }
+            _ => panic!("unexpected alignment: {c:?}"),
+        }
+    }
     Ok(())
 }

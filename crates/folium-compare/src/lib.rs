@@ -4,7 +4,7 @@ use folium_layout::plain_text;
 use folium_ocr::Ocr;
 use folium_pdf::{Document, page_image};
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 /// Page indices start at zero. An absent side indicates insertion or deletion.
 /// A changed page with no text changes has a visual difference only.
@@ -50,19 +50,39 @@ impl Page<'_> {
         self.size == other.size && self.pixels == other.pixels && self.text == other.text
     }
 
-    fn score(&self, other: &Self) -> usize {
+    fn score(&self, other: &Self, shared_id: bool) -> usize {
         // One exact match outweighs any number of substitutions (PDF limit is 200 pages).
         if self.same(other) {
             1000
         } else if !self.text.is_empty() && self.text.lines().next() == other.text.lines().next() {
-            3
+            3 + usize::from(shared_id)
         } else {
-            1
+            1 + usize::from(shared_id)
         }
     }
 }
 
-/// Align pages in order, preferring exact matches and then a common heading.
+// A line found on only one page of each document can distinguish repeated
+// forms. Count a repeated line on the same page only once. Never let the
+// number of matching lines outweigh an exact page or a shared heading.
+fn unique_lines<'a>(pages: &'a [Page<'_>]) -> HashMap<&'a str, Option<usize>> {
+    let mut owners = HashMap::new();
+    for (i, page) in pages.iter().enumerate() {
+        for line in page.text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            owners
+                .entry(line)
+                .and_modify(|owner| {
+                    if *owner != Some(i) {
+                        *owner = None;
+                    }
+                })
+                .or_insert(Some(i));
+        }
+    }
+    owners
+}
+
+/// Align pages in order by exact match, heading, then distinctive lines.
 /// Image-only changes have no line diff. Metadata and unrendered objects are ignored.
 pub fn compare(before: &Document, after: &Document) -> Result<Vec<Change>> {
     compare_pages(before, after, None)
@@ -80,10 +100,18 @@ fn compare_pages(before: &Document, after: &Document, ocr: Option<&Ocr>) -> Resu
     }
     let left = pages(before, ocr)?;
     let right = pages(after, ocr)?;
+    let mut shared = vec![vec![false; right.len()]; left.len()];
+    let right_lines = unique_lines(&right);
+    for (line, owner) in unique_lines(&left) {
+        if let (Some(i), Some(Some(j))) = (owner, right_lines.get(line)) {
+            shared[i][*j] = true;
+        }
+    }
+    drop(right_lines);
     let mut scores = vec![vec![0; right.len() + 1]; left.len() + 1];
     for (i, a) in left.iter().enumerate().rev() {
         for (j, b) in right.iter().enumerate().rev() {
-            scores[i][j] = (scores[i + 1][j + 1] + a.score(b))
+            scores[i][j] = (scores[i + 1][j + 1] + a.score(b, shared[i][j]))
                 .max(scores[i + 1][j])
                 .max(scores[i][j + 1]);
         }
@@ -93,7 +121,7 @@ fn compare_pages(before: &Document, after: &Document, ocr: Option<&Ocr>) -> Resu
     while i < left.len() || j < right.len() {
         let pair = i < left.len()
             && j < right.len()
-            && scores[i][j] == scores[i + 1][j + 1] + left[i].score(&right[j]);
+            && scores[i][j] == scores[i + 1][j + 1] + left[i].score(&right[j], shared[i][j]);
         let delete = !pair && i < left.len() && scores[i][j] == scores[i + 1][j];
         let old = (pair || delete).then_some(i);
         let new = (!delete).then_some(j);

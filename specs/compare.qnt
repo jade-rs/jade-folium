@@ -15,4 +15,6 @@ module compare {
     .then(check("base", "mixed", [0, 2, 4], [2, 3, 0], ["100", "End"], ["Notice", "150"]))
     .then(check("base", "image", [3], [3], [], []))
     .then(check("base", "stamp", [1], [1], [], []))
+    .then(check("forms", "revised", [0, 2], [2, 3], ["100"], ["Invoice", "ID-4", "100", "150"]))
+    .then(check("revised", "forms", [2, 3], [0, 2], ["Invoice", "ID-4", "100", "150"], ["100"]))
 }
