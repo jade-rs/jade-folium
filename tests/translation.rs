@@ -194,3 +194,89 @@ esac
     );
     Ok(())
 }
+
+#[test]
+fn timeout_retries_only_the_unfinished_page() -> Result<()> {
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let input = root.join("sample.pdf");
+    assert!(
+        Command::new("swift")
+            .arg("examples/sample.swift")
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    fs::create_dir(root.join("release"))?;
+    fs::write(root.join("Hy-MT3-1.8B-Q4_K_M.gguf"), b"")?;
+    for (name, body) in [
+        (
+            "release/ndlocr-lite-rs",
+            r#"
+for trace in "$@"; do :; done
+echo '{"width":100,"height":100,"body":"会社","stages":{"reading_order":[{"text":"会社","bbox":[10,10,80,20]}]}}' > "$trace"
+"#,
+        ),
+        (
+            "llama-completion",
+            r#"
+/bin/cat >/dev/null
+echo 'Company [end of text]'
+"#,
+        ),
+    ] {
+        let path = root.join(name);
+        // Even a complete-looking response must be discarded until exit.
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+echo call >> "$0.log"
+{body}
+if [ "$(/usr/bin/wc -l < "$0.log")" -eq 2 ]; then exec /bin/sleep 12; fi
+"#
+        );
+        fs::write(&path, script)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    }
+    let limit = Duration::from_secs(1);
+    let mut book = Book::with_engines(
+        &input,
+        Engines {
+            ocr: folium::ocr::Ocr::new(root).with_timeout(limit),
+            translator: Translator::new(root).with_timeout(limit),
+            ..Default::default()
+        },
+    )?;
+    let (mut expected, mut actual) = (vec![], vec![]);
+    for (i, step) in tenkei::read_trace(include_str!("../specs/retry.itf.json"))
+        .unwrap()
+        .into_iter()
+        .enumerate()
+    {
+        let result = match step.command["operation"].as_str().unwrap() {
+            "open" => Ok(()),
+            "ocr" => book.ocr_all(),
+            "translate" => book.translate_all(English),
+            _ => unreachable!(),
+        };
+        if let Err(error) = &result {
+            assert!(format!("{error:#}").contains("制限時間"), "{error:#}");
+            assert!(error.to_string().contains("2 ページ目"));
+        }
+        let path = root.join(format!("export-{i}.pdf"));
+        let saved = book.save_translation(&path, English).is_ok();
+        assert_eq!(saved, path.exists());
+        actual.push(json!({
+            "ocr": book.pages().iter().filter(|page| page.has_ocr()).count(),
+            "translated": book.translated_count(English),
+            "failed": result.is_err(), "canSave": saved,
+        }));
+        expected.push(step.expected);
+    }
+    tenkei::compare("retry", &expected, &actual).unwrap();
+    for log in ["release/ndlocr-lite-rs.log", "llama-completion.log"] {
+        assert_eq!(fs::read_to_string(root.join(log))?.lines().count(), 3);
+    }
+    Ok(())
+}
