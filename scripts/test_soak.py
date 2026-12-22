@@ -1,12 +1,14 @@
 """Check the measurement harness without disconnecting storage or loading models."""
 import csv
+from contextlib import chdir
+from unittest.mock import patch
 from pathlib import Path
 import sys
 import subprocess
 import tempfile
 import unittest
 
-from soak import stage_worker
+from soak import stage_worker, stage_runtime
 
 
 class WorkerLocation(unittest.TestCase):
@@ -23,6 +25,28 @@ class WorkerLocation(unittest.TestCase):
                 subprocess.check_output([staged, "still running"], cwd=folder),
                 b"still running\n",
             )
+
+    def test_runtime_copies_selected_model_and_resolves_symlinks(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+            base = Path(tmp)
+            source = base / "build"
+            staged = base / "staged"
+            source.mkdir()
+            name = "Hy-MT3-1.8B.i1-IQ3_XS.gguf"
+            paths = ["ocr/release/ndlocr-lite-rs", "ocr/models/weights",
+                     "translation/llama-completion", f"translation/{name}"]
+            with chdir(source), patch("soak.subprocess.run") as compile_pdf:
+                for item in paths:
+                    path = Path(item.replace("ocr/", "ocr/runtime/"))
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    original = Path(path.name)
+                    original.write_text(item)
+                    path.symlink_to(original.resolve())
+                stage_runtime(staged, "compact")
+                self.assertEqual(compile_pdf.call_args.args[0][-1], staged / "folium-pdf")
+            source.rename(base / "offline")
+            for item in paths:
+                self.assertEqual((staged / item).read_text(), item)
 
 
 class Summary(unittest.TestCase):

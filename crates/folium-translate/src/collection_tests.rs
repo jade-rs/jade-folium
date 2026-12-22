@@ -22,7 +22,7 @@ fn fortieth_child_is_reaped_even_if_another_writer_is_open() -> Result<()> {
     for _ in 1..40 {
         let child = spawn("printf ok")?;
         let pid = child.id();
-        assert_eq!(collect(child, b"")?, "ok");
+        assert_eq!(collect(child, b"", Duration::from_secs(30))?, "ok");
         reaped(pid);
     }
 
@@ -42,14 +42,14 @@ fn fortieth_child_is_reaped_even_if_another_writer_is_open() -> Result<()> {
         drop(writer);
         result
     });
-    let error = collect(child, b"").unwrap_err();
+    let error = collect(child, b"", Duration::from_secs(30)).unwrap_err();
     reaped(pid);
     release.send(())?;
     guard.join().unwrap()?;
     assert!(error.to_string().contains("23"));
     assert!(!error.to_string().contains("partial"));
     let next = spawn("printf recovered")?;
-    assert_eq!(collect(next, b"")?, "recovered");
+    assert_eq!(collect(next, b"", Duration::from_secs(30))?, "recovered");
     Ok(())
 }
 
@@ -58,14 +58,35 @@ fn drains_large_duplex_pipes_and_handles_early_exit() -> Result<()> {
     let prompt = "a".repeat(256 * 1024);
     let child = spawn("exec /bin/cat")?;
     let pid = child.id();
-    assert_eq!(collect(child, prompt.as_bytes())?, prompt);
+    assert_eq!(
+        collect(child, prompt.as_bytes(), Duration::from_secs(30))?,
+        prompt
+    );
     reaped(pid);
 
     for command in ["kill -TERM $$", "exec /usr/bin/yes"] {
         let child = spawn(command)?;
         let pid = child.id();
-        assert!(collect(child, prompt.as_bytes()).is_err());
+        assert!(collect(child, prompt.as_bytes(), Duration::from_secs(30)).is_err());
         reaped(pid);
     }
+    Ok(())
+}
+
+#[test]
+fn expired_inference_is_reaped_and_partial_output_discarded() -> Result<()> {
+    let translator = Translator::new(".")
+        .with_timeout(Duration::from_millis(50))
+        .with_model(TranslationModel::Compact);
+    let child = spawn("printf partial; exec /bin/sleep 10")?;
+    let pid = child.id();
+    let error = collect(child, b"", translator.timeout).unwrap_err();
+    assert!(error.to_string().contains("制限時間"));
+    assert!(!error.to_string().contains("partial"));
+    reaped(pid);
+    assert_eq!(
+        collect(spawn("printf recovered")?, b"", Duration::from_secs(5))?,
+        "recovered"
+    );
     Ok(())
 }

@@ -11,7 +11,19 @@ mod mac {
 
     fn check(path: &Path, model: TranslationModel) -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut book = Book::open(path)?;
+        let mut book = if option_env!("FOLIUM_DISTRIBUTION").is_some() {
+            let root = std::env::current_exe()?.parent().unwrap().to_owned();
+            Book::with_engines(
+                path,
+                folium::Engines {
+                    ocr: folium::ocr::Ocr::new(root.join("ocr")),
+                    translator: folium::translate::Translator::new(root.join("translation")),
+                    ..Default::default()
+                },
+            )?
+        } else {
+            Book::open(path)?
+        };
         book.set_translation_model(model);
         ensure!(book.document().source.len() > 10 * 1024 * 1024);
         ensure!(

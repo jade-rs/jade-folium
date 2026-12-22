@@ -3,9 +3,10 @@ use anyhow::{Context, Result, ensure};
 use folium_layout::Line;
 use serde::Deserialize;
 use std::{
-    io::Write,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, ExitStatus, Stdio},
+    time::{Duration, Instant},
 };
 
 #[derive(Deserialize)]
@@ -29,6 +30,7 @@ struct OcrLine {
 
 pub struct Ocr {
     runtime: PathBuf,
+    timeout: Duration,
 }
 
 impl Default for Ocr {
@@ -45,7 +47,14 @@ impl Ocr {
     pub fn new(runtime: impl Into<PathBuf>) -> Self {
         Self {
             runtime: runtime.into(),
+            timeout: Duration::from_secs(300),
         }
+    }
+
+    /// Set the time budget for each page. Defaults to five minutes.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// Return lines in reading order, scaled to the requested PDF page size in points.
@@ -60,7 +69,10 @@ impl Ocr {
         let trace = tempfile::NamedTempFile::new()?;
 
         // NDLOCR resolves the model set relative to its working directory.
-        let output = Command::new(runtime.join("release/ndlocr-lite-rs"))
+        // The OCR result is in the trace. Avoid waiting on pipe EOF from
+        // descendants or blocking on a full stderr buffer during inference.
+        let mut errors = tempfile::tempfile()?;
+        let child = Command::new(runtime.join("release/ndlocr-lite-rs"))
             .current_dir(runtime)
             .env_clear()
             .args(["recognize-page", "--model-set", "v2", "--image"])
@@ -68,18 +80,47 @@ impl Ocr {
             // Structural rules merge or remove lines after NDLOCR records their boxes.
             .args(["--structure-rules", "false", "--trace-json"])
             .arg(trace.path())
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(errors.try_clone()?)
+            .spawn()
             .context("OCR を起動できません。ocr/setup.sh を実行してください")?;
-        ensure!(
-            output.status.success(),
-            "OCR に失敗しました。{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        let status = wait_for_page(child, self.timeout)?;
+        if !status.success() {
+            errors.rewind()?;
+            let mut detail = Vec::new();
+            errors.take(4096).read_to_end(&mut detail)?;
+            anyhow::bail!(
+                "OCR に失敗しました（{status}）。{}",
+                String::from_utf8_lossy(&detail).trim()
+            );
+        }
         let trace: Trace =
             serde_json::from_reader(trace.as_file()).context("OCR の行情報を読み取れません")?;
         trace.lines(size)
     }
 }
+
+fn wait_for_page(mut child: Child, timeout: Duration) -> Result<ExitStatus> {
+    let start = Instant::now();
+    let failure = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Err(err) => break anyhow::Error::from(err),
+            Ok(None) if start.elapsed() >= timeout => {
+                break anyhow::anyhow!(
+                    "OCR が制限時間（{} 秒）を超えました。",
+                    timeout.as_secs_f64()
+                );
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    let _ = child.kill();
+    child.wait().context("OCR プロセスの回収に失敗しました")?;
+    Err(failure)
+}
+
 impl Trace {
     fn lines(self, size: [f32; 2]) -> Result<Vec<Line>> {
         let lines = self.stages.reading_order;
@@ -136,4 +177,21 @@ fn reading_order_keeps_each_line_with_its_pdf_bounds() {
     let mut mismatched = trace();
     mismatched.body = "左\n右".into();
     assert!(mismatched.lines(size).is_err());
+}
+
+#[test]
+fn expired_page_is_reaped_before_next_page() -> Result<()> {
+    let ocr = Ocr::new(".").with_timeout(Duration::from_millis(50));
+    let child = Command::new("/bin/sleep").arg("10").spawn()?;
+    let pid = child.id();
+    let err = wait_for_page(child, ocr.timeout).unwrap_err();
+    assert!(err.to_string().contains("制限時間"));
+    // SAFETY: only query the specific test child, without a status pointer.
+    let result = unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
+    let error = std::io::Error::last_os_error();
+    assert_eq!(result, -1);
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+    let next = Command::new("/usr/bin/true").spawn()?;
+    assert!(wait_for_page(next, Duration::from_secs(5))?.success());
+    Ok(())
 }

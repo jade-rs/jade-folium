@@ -35,6 +35,24 @@ def stage_worker(source, folder):
     return binary
 
 
+def stage_runtime(folder, model):
+    # Use independent copies so removing the build volume cannot invalidate
+    # executable mappings in children that are already running.
+    runtime = Path("ocr/runtime")
+    target = folder / "ocr"
+    (target / "release").mkdir(parents=True)
+    shutil.copy(runtime / "release/ndlocr-lite-rs", target / "release")
+    shutil.copytree(runtime / "models", target / "models")
+    translation = folder / "translation"
+    translation.mkdir()
+    name = {"standard": "Hy-MT3-1.8B-Q4_K_M.gguf",
+            "compact": "Hy-MT3-1.8B.i1-IQ3_XS.gguf"}[model]
+    for file in ("llama-completion", name):
+        shutil.copy(Path("translation") / file, translation)
+    subprocess.run(["swiftc", "-O", "crates/folium-pdf/src/Pdf.swift",
+                    "-o", folder / "folium-pdf"], check=True)
+
+
 @contextmanager
 def gpu_recording(sampler, output):
     if sampler is None:
@@ -61,6 +79,8 @@ def main():
     parser.add_argument("--seconds", type=int, default=1800)
     parser.add_argument("--gpu-sampler", type=Path, help="compiled scripts/gpu-sample.c")
     parser.add_argument("--model", choices=["standard", "compact"], default="standard")
+    parser.add_argument("--stage-runtime", action="store_true",
+                        help="copy OCR, translation and PDF helpers to the startup volume")
     parser.add_argument("--min-documents", type=int, default=1)
     args = parser.parse_args()
     if args.min_documents < 1:
@@ -71,11 +91,19 @@ def main():
     output = args.output.resolve()
     output.mkdir()
     os.chdir(Path(__file__).resolve().parents[1])
+    env = os.environ.copy()
+    env.pop("FOLIUM_DISTRIBUTION", None)
+    if args.stage_runtime:
+        env["FOLIUM_DISTRIBUTION"] = "1"
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "folium",
-                    "--example", "soak"], check=True)
+                    "--example", "soak"], check=True, env=env)
     with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
         folder = Path(tmp)
         binary = stage_worker("target/release/examples/soak", folder)
+        if args.stage_runtime:
+            stage_runtime(folder, args.model)
+            if sampler:
+                sampler = Path(shutil.copy(sampler, folder / "gpu-sample"))
         pdf = folder / "scan.pdf"
         subprocess.run(["swiftc", "-O", "scripts/scan-memory.swift",
                         "-o", folder / "create"], check=True)

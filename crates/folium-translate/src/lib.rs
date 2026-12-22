@@ -5,7 +5,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ fn load_mode(path: &Path) -> &'static str {
 pub struct Translator {
     model: TranslationModel,
     root: PathBuf,
+    timeout: Duration,
 }
 
 impl Default for Translator {
@@ -62,7 +63,14 @@ impl Translator {
         Self {
             root: root.into(),
             model: TranslationModel::Standard,
+            timeout: Duration::from_secs(600),
         }
+    }
+
+    /// Limit each inference subprocess, including separate retries. Defaults to ten minutes.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     pub fn model(&self) -> TranslationModel {
@@ -73,6 +81,7 @@ impl Translator {
         Self {
             root: self.root.clone(),
             model,
+            timeout: self.timeout,
         }
     }
 
@@ -198,14 +207,14 @@ impl Translator {
             .stderr(Stdio::null())
             .spawn()
             .context("翻訳環境を確認してください。translation/setup.sh を実行してください")?;
-        collect(child, prompt.as_bytes())
+        collect(child, prompt.as_bytes(), self.timeout)
     }
 }
 
 // wait_with_output reads to EOF before waitpid. A second writer (including
 // a descendant) can keep that pipe open long after the direct child exits.
-fn collect(mut child: Child, prompt: &[u8]) -> Result<String> {
-    let result = exchange(&mut child, prompt);
+fn collect(mut child: Child, prompt: &[u8], timeout: Duration) -> Result<String> {
+    let result = exchange(&mut child, prompt, timeout);
     if result.is_err() {
         // Child caches a collected status. Never signal an already reaped PID.
         let _ = child.kill();
@@ -214,8 +223,9 @@ fn collect(mut child: Child, prompt: &[u8]) -> Result<String> {
     result
 }
 
-fn exchange(child: &mut Child, mut prompt: &[u8]) -> Result<String> {
+fn exchange(child: &mut Child, mut prompt: &[u8], timeout: Duration) -> Result<String> {
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    let start = Instant::now();
     let input = child.stdin.take().context("missing translator stdin")?;
     let mut output = child.stdout.take().context("missing translator stdout")?;
     fcntl_setfl(&input, fcntl_getfl(&input)? | OFlags::NONBLOCK)?;
@@ -228,6 +238,12 @@ fn exchange(child: &mut Child, mut prompt: &[u8]) -> Result<String> {
         if let Some(status) = status {
             ensure!(status.success(), "Hy-MT3 で翻訳できませんでした ({status})");
             ensure!(prompt.is_empty(), "翻訳原文を送信できませんでした");
+        } else {
+            ensure!(
+                start.elapsed() < timeout,
+                "翻訳が制限時間（{} 秒）を超えました。",
+                timeout.as_secs_f64()
+            );
         }
         if let Some(pipe) = writer.as_mut() {
             if !prompt.is_empty() {
