@@ -35,20 +35,28 @@ pub struct Document {
 }
 
 fn run(bytes: &[u8], args: &[&str]) -> Result<Vec<u8>> {
+    run_parts(&[bytes], args)
+}
+
+fn run_parts(parts: &[&[u8]], args: &[&str]) -> Result<Vec<u8>> {
     let helper = if option_env!("FOLIUM_DISTRIBUTION").is_some() {
         std::env::current_exe()?.with_file_name("folium-pdf")
     } else {
         PathBuf::from(env!("PDF_HELPER"))
     };
-    process(Command::new(helper).args(args), bytes)
-}
-fn process(command: &mut Command, bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut child = command
+    let mut child = Command::new(helper)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let sent = child.stdin.take().unwrap().write_all(bytes);
+    let sent = {
+        let mut stdin = child
+            .stdin
+            .take()
+            .context("PDF ヘルパーの入力がありません")?;
+        parts.iter().try_for_each(|part| stdin.write_all(part))
+    };
     let output = child.wait_with_output()?;
     ensure!(
         output.status.success(),
@@ -69,8 +77,14 @@ impl Document {
 
     /// Read one bounded snapshot from an already authorized file handle.
     pub fn read_source(file: File) -> Result<Vec<u8>> {
-        ensure!(file.metadata()?.is_file(), "PDF ファイルを選択してください");
-        let mut bytes = Vec::new();
+        let meta = file.metadata()?;
+        ensure!(meta.is_file(), "PDF ファイルを選択してください");
+        ensure!(
+            meta.len() <= Self::LIMIT,
+            "50 MiB 以下の PDF を選択してください"
+        );
+        // Keep the read cap and the post-read check in case the file grows.
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
         file.take(Self::LIMIT + 1).read_to_end(&mut bytes)?;
         Self::check_size(&bytes)?;
         Ok(bytes)
@@ -204,11 +218,8 @@ pub fn inspect_masks(output: &[u8], hits: &[Hit]) -> Result<Inspection> {
 
 fn with_layout<T: serde::Serialize>(bytes: &[u8], layout: &[T], action: &str) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(layout)?;
-    let mut input = Vec::with_capacity(8 + json.len() + bytes.len());
-    input.extend((json.len() as u64).to_be_bytes());
-    input.extend(json);
-    input.extend_from_slice(bytes);
-    run(&input, &[action])
+    let length = (json.len() as u64).to_be_bytes();
+    run_parts(&[&length, &json, bytes], &[action])
 }
 
 pub fn write_new(path: &Path, output: &[u8]) -> Result<()> {

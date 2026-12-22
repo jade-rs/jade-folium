@@ -38,6 +38,36 @@ pub fn process_file(
 
 /// Process an authorized document snapshot without reopening its source path.
 pub fn process_book(
+    book: Book,
+    task: Task,
+    index: usize,
+    directory: Option<&Path>,
+) -> Result<Outcome> {
+    let source_len = book.document().source.len();
+    let result = process_snapshot(book, task, index, directory);
+    release_batch_memory(source_len);
+    result
+}
+
+/// After dropping a large batch document, ask Darwin to return cached free
+/// allocations. This is a process-wide hint and does not affect live objects.
+/// Callers of process_book and process_file already get this automatically.
+pub fn release_batch_memory(source_len: usize) {
+    #[cfg(target_os = "macos")]
+    if source_len >= 10 * 1024 * 1024 {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: Darwin defines null as all zones and zero as maximum relief.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = source_len;
+}
+
+fn process_snapshot(
     mut book: Book,
     task: Task,
     index: usize,

@@ -23,7 +23,7 @@ python3 scripts/soak.py target/soak-run --seconds 1800
 
 指定時間を過ぎた時点で処理中の文書の検査まで完了させる。途中で止める場合は `touch target/soak-run/stop` で現在の文書まで処理する。
 
-- `iterations.log` の先頭行は親の PID。以降は処理済み件数、開始からの経過秒数、文書破棄後の RSS（KiB）、`malloc_zone_statistics` の `size_in_use`（バイト）。
+- `iterations.log` の先頭行は親の PID。以降は処理済み件数、開始からの経過秒数、文書破棄後の RSS（KiB）、`malloc_zone_statistics` の `size_in_use`（バイト）。新しい計測では続けて `size_allocated` と Darwin の `ri_phys_footprint`（各バイト）を記録する。
 - `samples.csv` は親と直接の子を `ps` で観測した時刻（UNIX 秒）、PID、親 PID、RSS（KiB）、実行ファイル名。各観測後に 0.5 秒待機する。実行ファイル名に付く括弧は集計時に除いた。
 
 ## 診断ツールを併用した試験
@@ -103,6 +103,8 @@ python3 scripts/soak-gpu-summary.py "$run/report" "$run/report/gpu.csv" --bounda
 4 件目以降の使用中メモリの中央値は 150.39〜247.72 MiB の間で推移し、終了後に増加し続ける傾向は見られなかった。システム全体の集計であり、少量のリークや特定プロセスの GPU 割り当ての残留を排除するものではない。
 
 [文書ごとの集計](measurements/gpu-documents.csv) と [5 分ごとの集計](measurements/gpu-5min.csv) を保存した。文書 0 は実行前の基準値。親の RSS と英訳の各ページのピークは KiB、GPU の値は MiB、使用中ヒープはバイトで記録した。
+
+新形式のログでは `--boundaries --parent` により文書破棄後の RSS、使用中ヒープ、確保領域、物理メモリの値も出力できる。親の値は文書を破棄した時点で 1 回取得する。GPU は別の観測で、処理時間が 10 秒未満の場合は隣の区間と一部重複する。
 
 ## 12 月 22 日の軽量版での 41 件試験
 

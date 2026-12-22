@@ -51,6 +51,23 @@ mod mac {
         Ok(())
     }
 
+    fn footprint() -> Result<u64> {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
+        // SAFETY: the flavor and the output buffer have matching Darwin ABI.
+        let rc = unsafe {
+            libc::proc_pid_rusage(
+                id() as libc::pid_t,
+                libc::RUSAGE_INFO_V2,
+                info.as_mut_ptr().cast(),
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: proc_pid_rusage initialized v2 on success.
+        Ok(unsafe { info.assume_init() }.ri_phys_footprint)
+    }
+
     pub fn run() -> Result<()> {
         let args: Vec<_> = std::env::args().collect();
         ensure!((4..=6).contains(&args.len()));
@@ -64,17 +81,20 @@ mod mac {
             .map(|n| n.parse::<usize>())
             .transpose()?
             .unwrap_or(1);
+        let source_len = usize::try_from(std::fs::metadata(&args[1])?.len())?;
         let secs = args[2].parse::<u64>()?;
         let start = Instant::now();
         println!("pid={}", id());
         for i in 1.. {
             check(Path::new(&args[1]), model)?;
+            folium::files::release_batch_memory(source_len);
             let mut stats = std::mem::MaybeUninit::<libc::malloc_statistics_t>::uninit();
             // SAFETY: null denotes all zones. Darwin fills the statistics struct.
             let stats = unsafe {
                 libc::malloc_zone_statistics(std::ptr::null_mut(), stats.as_mut_ptr());
                 stats.assume_init()
             };
+            let physical = footprint()?;
             let output = Command::new("ps")
                 .args(["-o", "rss=", "-p", &id().to_string()])
                 .output()?;
@@ -100,9 +120,10 @@ mod mac {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             println!(
-                "{i},{:.3},{rss},{}",
+                "{i},{:.3},{rss},{},{},{physical}",
                 start.elapsed().as_secs_f64(),
-                stats.size_in_use
+                stats.size_in_use,
+                stats.size_allocated
             );
             if (i >= minimum && start.elapsed().as_secs() >= secs) || Path::new(&args[3]).exists() {
                 break;
