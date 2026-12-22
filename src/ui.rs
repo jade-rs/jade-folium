@@ -1,5 +1,6 @@
 pub(crate) mod edit;
 mod tasks;
+mod translation;
 use super::*;
 use icons::icon;
 use std::time::Duration;
@@ -810,7 +811,10 @@ impl Folium {
                     content = content.child(muted("翻訳できる文字がありません。"));
                 } else if let Some(result) = page.translation(lang) {
                     content = content
-                        .child(div().line_height(px(24.)).child(result.to_owned()))
+                        .child(self.translation_review(book, cx))
+                        .when(self.review_start.is_none(), |el| {
+                            el.child(div().line_height(px(24.)).child(result.to_owned()))
+                        })
                         .child(
                             self.control("copy", "", Action::Copy, true, cx)
                                 .border_1()
@@ -1027,7 +1031,7 @@ impl Render for Folium {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
-                if app.busy.is_some() {
+                if app.busy.is_some() || app.correction.is_some() {
                     return;
                 }
                 match paths.paths() {
@@ -1039,7 +1043,9 @@ impl Render for Folium {
                 }
             }))
             .child(self.header(cx));
-        if let Some(message) = &self.notice {
+        if let Some(message) = &self.notice
+            && self.correction.is_none()
+        {
             let (color, label) = match message {
                 Ok(s) => (GREEN, s),
                 Err(s) => (0xa63d1a, s),
@@ -1077,6 +1083,9 @@ impl Render for Folium {
                         el.child(self.inspector(doc, window, cx))
                     }),
             )
+            .when_some(self.correction.clone(), |el, (line, input)| {
+                el.child(self.correction_dialog(book, line, input, cx))
+            })
         } else {
             root.child(
                 div()

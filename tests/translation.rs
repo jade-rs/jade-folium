@@ -82,6 +82,54 @@ esac
         expected.push(step.expected);
     }
     tenkei::compare("translation", &expected, &actual).unwrap();
+    let snapshot = book.clone();
+    let source = book.source_lines(0).unwrap()[0].clone();
+    for invalid in ["", "  ", "two\nlines", "null\0byte"] {
+        assert!(book.correct_translation(0, English, 0, invalid).is_err());
+    }
+    assert!(book.correct_translation(2, English, 0, "x").is_err());
+    assert!(book.correct_translation(0, English, 999, "x").is_err());
+    assert!(book.correct_translation(0, Japanese, 0, "x").is_err());
+    assert_eq!(
+        book.pages()[0].translation(English),
+        snapshot.pages()[0].translation(English)
+    );
+    book.correct_translation(0, English, 0, "Aoba Ltd.")?;
+    book.translate_all(English)?;
+    assert!(
+        book.pages()[0]
+            .translation(English)
+            .unwrap()
+            .starts_with("Aoba Ltd.")
+    );
+    assert_eq!(
+        book.pages()[0].translated_lines(English).unwrap()[0].bounds,
+        source.bounds
+    );
+    assert_eq!(book.source_lines(0).unwrap()[0], source);
+    assert_eq!(
+        snapshot.pages()[0].translated_lines(English).unwrap()[0].text,
+        "compact"
+    );
+    let corrected = root.join("corrected.pdf");
+    book.save_translation(&corrected, English)?;
+    let result = Document::open(&corrected)?;
+    assert!(result.index.texts[0].contains("Aoba Ltd."));
+    assert!(!result.index.texts[1].contains("Aoba Ltd."));
+    book.set_translation_model(Standard);
+    assert!(
+        !book.pages()[0]
+            .translation(English)
+            .unwrap()
+            .contains("Aoba Ltd.")
+    );
+    book.set_translation_model(Compact);
+    assert!(
+        book.pages()[0]
+            .translation(English)
+            .unwrap()
+            .contains("Aoba Ltd.")
+    );
     folium::files::process_book(book, folium::batch::Task::English, 0, Some(root))?;
     let doc = Document::open(root.join("001-input-en.pdf"))?;
     assert!(doc.index.texts.iter().all(|s| s.contains("standard")));

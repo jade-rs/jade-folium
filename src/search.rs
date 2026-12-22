@@ -127,6 +127,7 @@ impl Buffer {
 
 pub struct SearchInput {
     focus: FocusHandle,
+    placeholder: &'static str,
     buffer: Buffer,
     layout: Option<(ShapedLine, Point<Pixels>)>,
 }
@@ -135,9 +136,18 @@ impl SearchInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            placeholder: "文書内を検索",
             buffer: Buffer::default(),
             layout: None,
         }
+    }
+
+    pub fn translation(text: String, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.placeholder = "訳文を入力";
+        input.buffer.caret = text.len();
+        input.buffer.text = text;
+        input
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -351,7 +361,7 @@ impl Render for SearchInput {
                         );
                         let empty = field.query().is_empty();
                         let text: SharedString = if empty {
-                            "文書内を検索".into()
+                            field.placeholder.into()
                         } else {
                             field.query().to_owned().into()
                         };

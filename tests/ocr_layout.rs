@@ -120,12 +120,20 @@ fn translate_scanned_layouts() -> anyhow::Result<()> {
     let mut book = Book::open(input)?;
     book.set_translation_model(Compact);
     book.translate_all(English)?;
+    let company = book
+        .source_lines(1)
+        .unwrap()
+        .iter()
+        .position(|l| l.text.contains("株式会社青葉"))
+        .unwrap();
+    book.correct_translation(1, English, company, "Aoba Corporation")?;
     let out = dir.path().join("translated.pdf");
     book.save_translation(&out, English)?;
     let result = Document::open(&out)?;
     assert_eq!(result.index.sizes, book.document().index.sizes);
     assert!(result.index.texts[0].contains("120,000"));
     assert!(result.index.texts[0].contains("2027"));
+    assert!(result.index.texts[1].contains("Aoba Corporation"));
     for x in [330., 400., 470.] {
         assert!(result.index.lines[1].iter().any(|line| {
             (line.bounds[0][0] - x).abs() < 10.

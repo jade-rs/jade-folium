@@ -37,6 +37,7 @@ pub struct Engines {
     pub extractor: extract::Extractor,
 }
 
+#[derive(Clone)]
 struct Content {
     lines: Vec<Line>,
     text: String,
@@ -132,17 +133,18 @@ impl Book {
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }
+    /// The active source lines, in the same order as Page::translated_lines.
+    pub fn source_lines(&self, index: usize) -> Option<&[Line]> {
+        let page = self.pages.get(index)?;
+        if page.uses_ocr() {
+            page.ocr_lines()
+        } else {
+            self.pdf.index.lines.get(index).map(Vec::as_slice)
+        }
+    }
+
     fn positioned_pages(&self) -> impl Iterator<Item = &[Line]> {
-        self.pages
-            .iter()
-            .zip(&self.pdf.index.lines)
-            .map(|(page, native)| {
-                if page.uses_ocr() {
-                    page.ocr_lines().unwrap()
-                } else {
-                    native.as_slice()
-                }
-            })
+        (0..self.pages.len()).map(|i| self.source_lines(i).unwrap())
     }
     /// Search the active source of every page. Run OCR first for scanned pages.
     pub fn find(&self, query: &str) -> Vec<pdf::Hit> {
@@ -242,6 +244,32 @@ impl Book {
             .filter(|page| page.translated(lang).is_some())
             .count()
     }
+    /// Correct a translated line for the selected model and language.
+    /// Keeps its PDF bounds and does not change the source or cloned snapshots.
+    pub fn correct_translation(
+        &mut self,
+        page: usize,
+        lang: Language,
+        line: usize,
+        replacement: &str,
+    ) -> Result<()> {
+        ensure!(
+            !replacement.trim().is_empty() && !replacement.chars().any(char::is_control),
+            "訳文を空欄にせず、1 行で入力してください"
+        );
+        let page = self.pages.get_mut(page).context("ページ番号が不正です")?;
+        let (_, _, content) = page
+            .translations
+            .iter_mut()
+            .find(|(model, target, _)| *model == page.model && *target == lang)
+            .context("このページは未翻訳です")?;
+        ensure!(line < content.lines.len(), "訳文の行番号が不正です");
+        let content = Arc::make_mut(content);
+        content.lines[line].text = replacement.to_owned();
+        content.text = plain_text(&content.lines);
+        Ok(())
+    }
+
     /// Rebuild every page in order. Does not apply redactions or overwrite existing files.
     pub fn save_translation(&self, path: impl AsRef<Path>, lang: Language) -> Result<()> {
         let pages = self

@@ -53,6 +53,8 @@ struct Folium {
     hide_tools: bool,
     strip: ScrollHandle,
     english: bool,
+    review_start: Option<usize>,
+    correction: Option<(usize, Entity<SearchInput>)>,
     image: Option<Arc<Image>>,
     fields: Option<Vec<Field>>,
     busy: Option<&'static str>,
@@ -83,6 +85,9 @@ enum Action {
     Source(bool),
     Language(bool),
     Model(TranslationModel),
+    ReviewLines(Option<usize>),
+    ApplyCorrection,
+    CancelCorrection,
     Zoom(usize),
     Tab(Tab),
     Sidebar,
@@ -179,6 +184,7 @@ impl Folium {
         self.strip.scroll_to_item(page);
         self.image = None;
         self.page = page;
+        self.review_start = self.review_start.map(|_| 0);
         self.job(
             "ページを描画中",
             cx,
@@ -276,6 +282,26 @@ impl Folium {
         }
         self.notice = None;
         cx.notify();
+        if let Some((line, input)) = &self.correction {
+            match action {
+                Action::CancelCorrection => self.correction = None,
+                Action::ApplyCorrection if !input.read(cx).composing() => {
+                    let lang = self.language();
+                    let value = input.read(cx).query();
+                    match self
+                        .book
+                        .as_mut()
+                        .unwrap()
+                        .correct_translation(self.page, lang, *line, value)
+                    {
+                        Ok(()) => self.correction = None,
+                        Err(err) => self.notice = Some(Err(err.to_string())),
+                    }
+                }
+                _ => (),
+            }
+            return;
+        }
         if let Action::Edit(edit) = action {
             self.edit(edit, cx);
             return;
@@ -322,6 +348,8 @@ impl Folium {
                 self.tab_changed = Some(std::time::Instant::now());
                 self.tab = t;
             }
+            Action::ApplyCorrection | Action::CancelCorrection => (),
+            Action::ReviewLines(start) => self.review_start = start,
             Action::Language(en) => self.english = en,
             Action::Model(model) => book.set_translation_model(model),
             Action::Zoom(level) => self.zoom = level,
@@ -502,6 +530,18 @@ fn main() {
                     cx.observe_keystrokes(|app: &mut Folium, event, window, cx| {
                         let key = &event.keystroke;
                         let command = key.modifiers.platform;
+                        if let Some((_, input)) = &app.correction
+                            && !(command && matches!(key.key.as_str(), "q" | "w"))
+                        {
+                            if !input.read(cx).composing() {
+                                match key.key.as_str() {
+                                    "escape" => app.act(Action::CancelCorrection, cx),
+                                    "enter" => app.act(Action::ApplyCorrection, cx),
+                                    _ => (),
+                                }
+                            }
+                            return;
+                        }
                         if app.view != View::Reader
                             && !(command && matches!(key.key.as_str(), "q" | "w"))
                         {
