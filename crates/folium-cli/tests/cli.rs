@@ -86,3 +86,48 @@ fn license_commands_use_the_current_profile() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn audit_locates_hidden_content_without_printing_it() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let covered = dir.path().join("covered.pdf");
+    let broken = dir.path().join("bad.pdf");
+    // No cross-reference table. Readers rebuild one by scanning for objects.
+    let content = "BT /F 20 Tf 40 100 Td (SECRET) Tj ET 0 g 30 90 140 40 re f";
+    fs::write(
+        &covered,
+        format!(
+            "%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R
+/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>> endobj
+4 0 obj <</Length {}>> stream
+{content}
+endstream endobj
+trailer <</Root 1 0 R>>
+",
+            content.len()
+        ),
+    )?;
+    fs::write(&broken, b"broken")?;
+    let result = Command::new(env!("CARGO_BIN_EXE_folium"))
+        .arg("audit")
+        .args([&covered, &broken])
+        .output()?;
+    assert_eq!(result.status.code(), Some(1));
+    let stdout = String::from_utf8(result.stdout)?;
+    assert!(!stdout.contains("SECRET"));
+    let rows = stdout
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let finding = &rows[0]["findings"][0];
+    assert_eq!(finding["kind"], "covered_text");
+    assert_eq!(
+        (&finding["page"], &finding["characters"]),
+        (&json!(1), &json!(6))
+    );
+    assert_eq!(rows[1], json!({"status": "failed", "index": 2}));
+    Ok(())
+}

@@ -1,7 +1,6 @@
 """Check the measurement harness without disconnecting storage or loading models."""
 import csv
 from contextlib import chdir
-from unittest.mock import patch
 from pathlib import Path
 import sys
 import subprocess
@@ -35,7 +34,7 @@ class WorkerLocation(unittest.TestCase):
             name = "Hy-MT3-1.8B.i1-IQ3_XS.gguf"
             paths = ["ocr/release/ndlocr-lite-rs", "ocr/models/weights",
                      "translation/llama-completion", f"translation/{name}"]
-            with chdir(source), patch("soak.subprocess.run") as compile_pdf:
+            with chdir(source):
                 for item in paths:
                     path = Path(item.replace("ocr/", "ocr/runtime/"))
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +42,6 @@ class WorkerLocation(unittest.TestCase):
                     original.write_text(item)
                     path.symlink_to(original.resolve())
                 stage_runtime(staged, "compact")
-                self.assertEqual(compile_pdf.call_args.args[0][-1], staged / "folium-pdf")
             source.rename(base / "offline")
             for item in paths:
                 self.assertEqual((staged / item).read_text(), item)

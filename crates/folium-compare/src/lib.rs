@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use folium_layout::plain_text;
 use folium_ocr::Ocr;
-use folium_pdf::{Document, page_image};
+use folium_pdf::{Document, looks_same, page_image};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::HashMap};
 
@@ -50,10 +50,17 @@ impl Page<'_> {
         self.size == other.size && self.pixels == other.pixels && self.text == other.text
     }
 
+    fn same_text(&self, other: &Self) -> bool {
+        self.size == other.size && !self.text.trim().is_empty() && self.text == other.text
+    }
+
     fn score(&self, other: &Self, shared_id: bool) -> usize {
-        // One exact match outweighs any number of substitutions (PDF limit is 200 pages).
+        // Pair as many pages with equal text as possible, then as many with equal pixels, then
+        // similar pages. With at most 200 pages, no lower tier adds up to one of a higher tier.
         if self.same(other) {
-            1000
+            202_000
+        } else if self.same_text(other) {
+            201_000
         } else if !self.text.is_empty() && self.text.lines().next() == other.text.lines().next() {
             3 + usize::from(shared_id)
         } else {
@@ -125,7 +132,11 @@ fn compare_pages(before: &Document, after: &Document, ocr: Option<&Ocr>) -> Resu
         let delete = !pair && i < left.len() && scores[i][j] == scores[i + 1][j];
         let old = (pair || delete).then_some(i);
         let new = (!delete).then_some(j);
-        if !pair || !left[i].same(&right[j]) {
+        let same = pair
+            && (left[i].same(&right[j])
+                || left[i].same_text(&right[j])
+                    && looks_same((&before.source, i), (&after.source, j))?);
+        if !same {
             let a = old.map_or("", |p| left[p].text.as_ref());
             let b = new.map_or("", |p| right[p].text.as_ref());
             let mut change = Change {

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'">
+<title>Folium 墨消し漏れ検査</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>Folium</h1>
+  <p id="name">墨消し漏れ検査</p>
+  <label class="button" id="open"><input type="file" id="file" accept="application/pdf,.pdf">PDF を開く</label>
+</header>
+<main>
+  <section id="welcome">
+    <h2>その黒塗り、文字が残っていませんか</h2>
+    <p>PDF をここにドロップすると、黒い四角の下の文字、見えない文字、注釈、作成者名、添付ファイルを探します。</p>
+    <p>ファイルはこの端末の中だけで処理し、送信しません。</p>
+  </section>
+  <section id="pages" hidden aria-label="ページ"></section>
+  <aside id="panel" hidden>
+    <h2 id="summary" aria-live="polite"></h2>
+    <p id="limits"></p>
+    <ul id="findings"></ul>
+    <h2>墨消し</h2>
+    <p>ページ上をドラッグして囲むか、語句で追加します。もう一度クリックすると外せます。</p>
+    <form id="search">
+      <input id="query" type="search" aria-label="墨消しする語句" placeholder="語句を含む行">
+      <button>追加</button>
+    </form>
+    <p id="count" aria-live="polite"></p>
+    <button id="save" class="button" disabled>墨消しして保存</button>
+    <p class="note">保存版は全ページを画像にし、選んだ範囲を黒く塗って検査します。文字の検索とコピーはできなくなります。</p>
+  </aside>
+</main>
+<p id="status" role="status"></p>
+</body>
+</html>

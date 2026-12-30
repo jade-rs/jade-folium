@@ -28,7 +28,7 @@ def measure(files):
         raise SystemExit(worker.returncode)
     for name, kib in peaks.items():
         print(f"{name} {kib / 1024:.2f} MiB", flush=True)
-    for name in ("scan_memory", "ndlocr-lite-rs", "llama-completion", "folium-pdf"):
+    for name in ("scan_memory", "ndlocr-lite-rs", "llama-completion"):
         if not peaks[name]:
             raise RuntimeError(f"No RSS samples for {name}")
 

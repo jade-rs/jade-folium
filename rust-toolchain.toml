@@ -1,0 +1,5 @@
+# Darkline's crates need Rust 1.99.1 or later.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

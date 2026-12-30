@@ -1,11 +1,7 @@
 //! Rearrange original PDF pages without rasterizing their text.
 //! Page indices and positions start at zero. Save a copy before closing the editor.
-use anyhow::{Context, Result, ensure};
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use anyhow::{Result, ensure};
+use std::path::Path;
 
 const MAX_PAGES: usize = 200;
 
@@ -104,32 +100,9 @@ impl Editor {
     /// or guarantee preservation of bookmarks, forms or digital signatures.
     pub fn save(&self, source: &[u8], path: &Path) -> Result<()> {
         ensure!(
-            source.len() <= 50 * 1024 * 1024,
-            "50 MiB 以下の PDF を選択してください"
+            folium_pdf::page_count(source)? == self.history[0].len(),
+            "編集中の PDF とページ数が一致しません"
         );
-        let mut child = Command::new(helper()?)
-            .arg(self.history[0].len().to_string())
-            .args(self.pages().iter().map(usize::to_string))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("ページ編集ツールを起動できません")?;
-        let sent = child.stdin.take().unwrap().write_all(source);
-        let output = child.wait_with_output()?;
-        ensure!(
-            output.status.success() && output.stdout.starts_with(b"%PDF-"),
-            "PDF を編集できません。{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        sent?;
-        folium_pdf::write_new(path, &output.stdout)
+        folium_pdf::write_new(path, &folium_pdf::arranged_pdf(source, self.pages())?)
     }
-}
-
-fn helper() -> Result<PathBuf> {
-    if option_env!("FOLIUM_DISTRIBUTION").is_some() {
-        return Ok(std::env::current_exe()?.with_file_name("folium-edit-pdf"));
-    }
-    Ok(env!("EDIT_HELPER").into())
 }

@@ -5,9 +5,8 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+folium-engine = { path = "../folium-engine" }
 folium-layout = { path = "../folium-layout" }
-base64 = "0.22"
 tempfile = "3"
 sha2 = "0.10"

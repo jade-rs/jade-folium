@@ -1,0 +1,337 @@
+use folium_engine::{Hit, Leak, Pdf};
+use folium_layout::Line;
+
+/// A PDF with one Helvetica text layer per page. `page` adds entries to the page dictionary.
+fn pdf(pages: &[(&str, &str)], extra: &[&str], info: &str) -> Vec<u8> {
+    let kids: String = (0..pages.len())
+        .map(|i| format!("{} 0 R ", 4 + 2 * i))
+        .collect();
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        format!("<</Type/Pages/Count {}/Kids[{kids}]>>", pages.len()),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".to_owned(),
+    ];
+    for (i, (page, content)) in pages.iter().enumerate() {
+        objects.push(format!(
+            "<</Type/Page/Parent 2 0 R/Resources<</Font<</F 3 0 R>>>>/Contents {} 0 R {page}>>",
+            5 + 2 * i
+        ));
+        objects.push(format!(
+            "<</Length {}>>stream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    objects.extend(extra.iter().map(|s| s.to_string()));
+    objects.push(format!("<<{info}>>"));
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = vec![];
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let xref = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
+    for offset in &offsets {
+        out += &format!("{offset:010} 00000 n \n");
+    }
+    out += &format!(
+        "trailer<</Size {}/Root 1 0 R/Info {} 0 R>>\nstartxref\n{xref}\n%%EOF",
+        offsets.len() + 1,
+        offsets.len()
+    );
+    out.into_bytes()
+}
+
+const A4: &str = "/MediaBox[0 0 595 842]";
+
+fn text(x: i32, y: i32, text: &str) -> String {
+    format!("BT /F 20 Tf {x} {y} Td ({text}) Tj ET\n")
+}
+
+fn contains(bytes: &[u8], needle: &str) -> bool {
+    bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn rotated_and_cropped_pages_share_the_coordinates_a_viewer_shows() {
+    // The word starts 50 points right of and 100 above the crop box's corner.
+    let content = text(150, 300, "secret@example.com");
+    let crop = "/MediaBox[0 0 600 800]/CropBox[100 200 500 700]";
+    let rotations: Vec<_> = [0, 90, 180, 270]
+        .map(|r| format!("{crop}/Rotate {r}"))
+        .into();
+    let pages: Vec<_> = rotations
+        .iter()
+        .map(|p| (p.as_str(), content.as_str()))
+        .collect();
+    let doc = Pdf::open(pdf(&pages, &[], "")).unwrap();
+    let index = doc.index().unwrap();
+    assert_eq!(
+        index.sizes,
+        [[400., 500.], [500., 400.], [400., 500.], [500., 400.]]
+    );
+    // The baseline's start, seen from the lower left of the page as shown.
+    let origins = [[50., 100.], [100., 350.], [350., 400.], [400., 50.]];
+    for (page, [x, y]) in origins.into_iter().enumerate() {
+        let hit = &index.hits[page];
+        assert_eq!((hit.page, hit.text.as_str()), (page, "secret@example.com"));
+        let [[left, bottom], [width, height]] = hit.bounds;
+        assert!(
+            (left - 9. ..=left + width + 9.).contains(&x)
+                && (bottom - 9. ..=bottom + height + 9.).contains(&y),
+            "page {page} {hit:?}"
+        );
+        assert_eq!(width > height, page % 2 == 0, "page {page} {hit:?}");
+    }
+    let copy = doc.redact(&index.hits).unwrap();
+    let copy = Pdf::open(copy).unwrap();
+    assert_eq!(copy.sizes(), doc.sizes());
+    copy.verify_redaction(&index.hits).unwrap();
+}
+
+#[test]
+fn verification_rejects_a_mask_in_the_wrong_place() {
+    let doc = Pdf::open(pdf(&[(A4, &text(60, 700, "a@example.com"))], &[], "")).unwrap();
+    let hits = doc.index().unwrap().hits;
+    assert!(doc.verify_redaction(&hits).is_err());
+    let copy = Pdf::open(doc.redact(&hits).unwrap()).unwrap();
+    let mut moved = hits.clone();
+    moved[0].bounds[0][1] -= 5.;
+    assert!(copy.verify_redaction(&moved).is_err());
+    moved[0].bounds[0][1] = -5.;
+    assert!(doc.redact(&moved).is_err());
+    assert!(doc.redact(&[]).is_err());
+}
+
+#[test]
+fn audit_finds_what_a_black_box_leaves_behind() {
+    let content = [
+        text(60, 700, "Visible"),
+        text(20, 600, "To:Hidden no"),
+        "0 g 50 590 120 30 re f\n".into(),
+        "1 g\n".into(),
+        text(60, 500, "White"),
+        "0 g\n".into(),
+        format!("3 Tr {}", text(60, 400, "Layer")),
+    ]
+    .concat();
+    let page = format!("{A4}/Annots[6 0 R]");
+    let note = "<</Type/Annot/Subtype/Text/Rect[300 300 320 320]/Contents(Ask Aoba)>>";
+    let doc = Pdf::open(pdf(&[(&page, &content)], &[note], "/Author(Aoki)")).unwrap();
+    let audit = doc.audit().unwrap();
+    let found: Vec<_> = audit
+        .findings
+        .iter()
+        .map(|f| (f.kind, f.text.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (Leak::CoveredText, "Hidden no"),
+            (Leak::InvisibleText, "White"),
+            (Leak::InvisibleText, "Layer"),
+            (Leak::Annotation, "Text: Ask Aoba"),
+            (Leak::Property, "Author: Aoki"),
+        ]
+    );
+    let hit = Hit {
+        page: 0,
+        text: String::new(),
+        bounds: [[50., 590.], [120., 30.]],
+    };
+    let bytes = doc.redact(&[hit]).unwrap();
+    assert!(!contains(&bytes, "Aoki") && !contains(&bytes, "Ask"));
+    let audit = Pdf::open(bytes).unwrap().audit().unwrap();
+    assert!(audit.findings.is_empty(), "{:?}", audit.findings);
+    assert_eq!(audit.image_only_pages, [0]);
+}
+
+#[test]
+fn recognized_lines_become_searchable_without_changing_the_page() {
+    let drawn = "0.5 g 60 700 200 20 re f 500 400 20 200 re f";
+    let doc = Pdf::open(pdf(&[(A4, drawn), (A4, drawn)], &[], "")).unwrap();
+    let lines = [
+        Line {
+            text: "契約金額：120,000円".into(),
+            bounds: [[60., 700.], [200., 20.]],
+        },
+        Line {
+            text: "株式会社青葉".into(),
+            bounds: [[500., 400.], [20., 200.]],
+        },
+    ];
+    let bytes = doc.searchable(&[Some(&lines), None]).unwrap();
+    let copy = Pdf::open(bytes).unwrap();
+    assert_eq!(copy.page_image(0).unwrap(), doc.page_image(0).unwrap());
+    let index = copy.index().unwrap();
+    assert!(index.lines[1].is_empty());
+    for line in &lines {
+        let found = index.lines[0]
+            .iter()
+            .find(|l| l.text == line.text)
+            .unwrap_or_else(|| panic!("{:?}", index.lines[0]));
+        for (a, b) in found
+            .bounds
+            .iter()
+            .flatten()
+            .zip(line.bounds.iter().flatten())
+        {
+            assert!((a - b).abs() < 6., "{found:?}");
+        }
+    }
+}
+
+#[test]
+fn replaced_text_leaves_no_trace_of_the_original() {
+    let content = [text(60, 700, "Total 120,000"), text(60, 600, "Due 2027")].concat();
+    let doc = Pdf::open(pdf(&[(A4, &content), (A4, &content)], &[], "")).unwrap();
+    let runs = doc.text_runs(0).unwrap();
+    assert_eq!(runs[0].text, "Total 120,000");
+    let (bytes, fonts) = doc.replace_text(0, runs[0].index, "Total 150,000").unwrap();
+    assert!(fonts.is_empty());
+    let index = Pdf::open(bytes).unwrap().index().unwrap();
+    assert_eq!(index.texts[0], "Total 150,000\nDue 2027");
+    assert_eq!(index.texts[1], "Total 120,000\nDue 2027");
+    assert!(doc.replace_text(0, 99, "x").is_err());
+}
+
+#[test]
+fn arranged_pages_keep_their_text_and_drop_the_rest() {
+    let pages = ["One", "Two", "Three"].map(|t| text(60, 700, t));
+    let pages: Vec<_> = pages.iter().map(|t| (A4, t.as_str())).collect();
+    let doc = Pdf::open(pdf(&pages, &[], "")).unwrap();
+    let copy = Pdf::open(doc.arrange(&[2, 0, 0]).unwrap()).unwrap();
+    let texts = copy.index().unwrap().texts;
+    assert_eq!(texts, ["Three", "One", "One"]);
+    assert!(doc.arrange(&[]).is_err());
+    assert!(doc.arrange(&[3]).is_err());
+}
+
+#[test]
+fn damaged_and_empty_files_are_errors() {
+    for bytes in [&b""[..], b"broken", b"%PDF-1.7\n%%EOF"] {
+        assert!(Pdf::open(bytes.to_vec()).is_err());
+    }
+}
+
+/// Japanese text drawn by macOS, and results read back with PDFKit instead of this engine.
+#[cfg(target_os = "macos")]
+mod pdfkit {
+    use super::*;
+    use serde_json::Value;
+    use std::{path::Path, process::Command};
+
+    fn sample(dir: &Path) -> Pdf {
+        let path = dir.join("sample.pdf");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sample.swift");
+        let status = Command::new("swift").arg(script).arg(&path).status();
+        assert!(status.unwrap().success());
+        Pdf::open(std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn read(bytes: &[u8], areas: &[Hit]) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in.pdf");
+        std::fs::write(&path, bytes).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pdfkit.swift");
+        let mut command = Command::new("swift");
+        command.arg(script).arg(path);
+        for area in areas {
+            command.arg(area.page.to_string());
+            command.args(area.bounds.iter().flatten().map(f32::to_string));
+        }
+        let output = command.output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn compact(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    #[test]
+    fn japanese_text_and_redaction_agree() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = sample(dir.path());
+        assert!(doc.audit().unwrap().findings.is_empty());
+        let index = doc.index().unwrap();
+        assert_eq!(index.lines[0][1].text, "会社名：株式会社青葉");
+        let line = Hit {
+            page: 0,
+            text: String::new(),
+            bounds: index.lines[0][1].bounds,
+        };
+        let original = read(&std::fs::read(dir.path().join("sample.pdf")).unwrap(), &[]);
+        for (page, text) in index.texts.iter().enumerate() {
+            let expected = original["texts"][page].as_str().unwrap();
+            assert_eq!(compact(text), compact(expected));
+        }
+        let hits = [line, index.hits[1].clone()];
+        let copy = read(&doc.redact(&hits).unwrap(), &hits);
+        assert_eq!(copy["sizes"], original["sizes"]);
+        assert_eq!(copy["texts"], serde_json::json!(["", ""]));
+        assert_eq!(copy["annotations"], serde_json::json!([0, 0]));
+        for range in copy["ranges"].as_array().unwrap() {
+            assert!(range[1].as_u64().unwrap() <= 8, "{range}");
+        }
+        // The next line is still drawn.
+        let next = Hit {
+            page: 0,
+            text: String::new(),
+            bounds: index.lines[0][2].bounds,
+        };
+        let copy = read(&doc.redact(&hits).unwrap(), &[next]);
+        assert!(copy["ranges"][0][0].as_u64().unwrap() < 100);
+        assert!(copy["ranges"][0][1].as_u64().unwrap() > 200);
+    }
+
+    #[test]
+    fn edited_and_translated_japanese_can_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = sample(dir.path());
+        let runs = doc.text_runs(0).unwrap();
+        let run = runs.iter().find(|r| r.text.contains("青葉")).unwrap();
+        // 鷹 and 橋 are absent from the original's embedded subset.
+        let text = run.text.replace("青葉", "鷹橋");
+        let (bytes, _) = doc.replace_text(0, run.index, &text).unwrap();
+        let texts = &read(&bytes, &[])["texts"];
+        let first = compact(texts[0].as_str().unwrap());
+        assert!(
+            first.contains("株式会社鷹橋") && !first.contains("青葉"),
+            "{first}"
+        );
+        assert!(first.contains("120,000円"));
+
+        let index = doc.index().unwrap();
+        let mut lines = index.lines[0].clone();
+        lines[0].text = "Service agreement".into();
+        lines[1].text = "会社名：株式会社鷹橋".into();
+        let bytes = doc.translate(&[&lines, &index.lines[1]]).unwrap();
+        let texts = &read(&bytes, &[])["texts"];
+        let first = compact(texts[0].as_str().unwrap());
+        assert!(
+            first.contains("Serviceagreement") && first.contains("鷹橋"),
+            "{first}"
+        );
+        assert!(!first.contains("業務委託"));
+    }
+
+    #[test]
+    fn vertical_columns_read_as_lines_from_the_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vertical.pdf");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vertical.swift");
+        let status = Command::new("swift").arg(script).arg(&path).status();
+        assert!(status.unwrap().success());
+        let bytes = std::fs::read(path).unwrap();
+        let lines = &Pdf::open(bytes.clone()).unwrap().index().unwrap().lines[0];
+        let texts: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+        let expected = [
+            "業務委託契約書",
+            "甲は乙に対し、金120，000円を支払う。",
+            "期限は「令和九年」一月三十一日とする。",
+        ];
+        assert_eq!(texts, expected, "{lines:?} {}", read(&bytes, &[]));
+    }
+}

@@ -1,70 +1,30 @@
-//! Native PDF inspection, rendering, redaction and translated PDF export on macOS.
-use anyhow::{Context, Result, ensure};
+//! PDF inspection, rendering, redaction and export for files on disk.
+use anyhow::{Context, Result, anyhow, ensure};
 mod review;
+use folium_engine::Pdf;
+pub use folium_engine::{Audit, Finding, Hit, Index, Leak};
 use folium_layout::Line;
 pub use review::Review;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Arc,
 };
 
-#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
-pub struct Hit {
-    pub page: usize,
-    #[serde(skip_serializing)]
-    pub text: String,
-    pub bounds: [[f32; 2]; 2],
-}
-#[derive(Deserialize)]
-pub struct Index {
-    pub pages: usize,
-    pub sizes: Vec<[f32; 2]>,
-    pub texts: Vec<String>,
-    pub lines: Vec<Vec<Line>>,
-    pub hits: Vec<Hit>,
-}
 pub struct Document {
     pub path: PathBuf,
     pub index: Index,
     pub source: Arc<Vec<u8>>,
 }
 
-fn run(bytes: &[u8], args: &[&str]) -> Result<Vec<u8>> {
-    run_parts(&[bytes], args)
-}
-
-fn run_parts(parts: &[&[u8]], args: &[&str]) -> Result<Vec<u8>> {
-    let helper = if option_env!("FOLIUM_DISTRIBUTION").is_some() {
-        std::env::current_exe()?.with_file_name("folium-pdf")
-    } else {
-        PathBuf::from(env!("PDF_HELPER"))
-    };
-    let mut child = Command::new(helper)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let sent = {
-        let mut stdin = child
-            .stdin
-            .take()
-            .context("PDF ヘルパーの入力がありません")?;
-        parts.iter().try_for_each(|part| stdin.write_all(part))
-    };
-    let output = child.wait_with_output()?;
-    ensure!(
-        output.status.success(),
-        "処理に失敗しました。{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    sent?;
-    Ok(output.stdout)
+/// Open the PDF and run one operation on it. Hostile files can trip an internal check of the
+/// PDF engine, which must cost the user this operation and not the application.
+fn run<T>(bytes: &[u8], operation: impl FnOnce(&Pdf) -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(|| operation(&Pdf::open(bytes.to_vec())?)))
+        .unwrap_or_else(|_| Err(anyhow!("PDF を処理できませんでした")))
 }
 impl Document {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -101,7 +61,7 @@ impl Document {
     /// The path labels the document. All PDF operations use this snapshot.
     pub fn from_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<Self> {
         Self::check_size(&bytes)?;
-        let index: Index = serde_json::from_slice(&run(&bytes, &["inspect"])?)?;
+        let index = run(&bytes, Pdf::index)?;
         Ok(Self {
             path,
             index,
@@ -109,30 +69,55 @@ impl Document {
         })
     }
 }
+pub fn page_count(bytes: &[u8]) -> Result<usize> {
+    run(bytes, |pdf| Ok(pdf.sizes().len()))
+}
 pub fn page_image(bytes: &[u8], page: usize) -> Result<Vec<u8>> {
-    run(bytes, &["image", &page.to_string()])
+    run(bytes, |pdf| pdf.page_image(page))
+}
+/// Compare page `a.1` of the file `a.0` with page `b.1` of the file `b.0`.
+pub fn looks_same(a: (&[u8], usize), b: (&[u8], usize)) -> Result<bool> {
+    run(a.0, |left| {
+        left.looks_like(a.1, &Pdf::open(b.0.to_vec())?, b.1)
+    })
 }
 pub fn thumbnails(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let pages: Vec<String> = serde_json::from_slice(&run(bytes, &["thumbnails"])?)?;
-    pages
-        .iter()
-        .map(|data| Ok(STANDARD.decode(data)?))
-        .collect()
+    run(bytes, |pdf| {
+        (0..pdf.sizes().len())
+            .map(|page| pdf.thumbnail(page, 224.))
+            .collect()
+    })
 }
-fn selection(ids: &[usize]) -> String {
-    ids.iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
-}
+
+/// Remove the selected email addresses, by their position in `Index::hits`.
 pub fn save(bytes: &[u8], path: &Path, ids: &[usize]) -> Result<()> {
-    ensure!(!ids.is_empty(), "墨消しする候補を選択してください");
-    write_new(path, &run(bytes, &["export", &selection(ids)])?)
+    let output = run(bytes, |pdf| {
+        let hits = pdf.index()?.hits;
+        let selected = ids
+            .iter()
+            .map(|&id| hits.get(id).cloned().context("選択した候補が無効です"))
+            .collect::<Result<Vec<_>>>()?;
+        pdf.redact(&selected)
+    })?;
+    write_new(path, &output)
 }
 
 pub fn translated_pdf(bytes: &[u8], pages: &[&[Line]]) -> Result<Vec<u8>> {
-    with_layout(bytes, pages, "translate")
+    run(bytes, |pdf| pdf.translate(pages))
+}
+
+/// Keep the listed original pages, in the listed order. A page may repeat.
+pub fn arranged_pdf(bytes: &[u8], pages: &[usize]) -> Result<Vec<u8>> {
+    run(bytes, |pdf| pdf.arrange(pages))
+}
+
+/// Add recognized lines as selectable text without changing how the pages look.
+pub fn searchable_pdf(bytes: &[u8], pages: &[Option<&[Line]>]) -> Result<Vec<u8>> {
+    run(bytes, |pdf| pdf.searchable(pages))
+}
+
+pub fn audit(bytes: &[u8]) -> Result<Audit> {
+    run(bytes, Pdf::audit)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,21 +166,15 @@ impl RemovalReport {
 
 /// Return a report tied to the exact PDF bytes inspected and persisted.
 pub fn save_with_report(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<RemovalReport> {
-    let output = with_layout(bytes, hits, "mask")?;
-    let (header, pdf) = output.split_at_checked(8).context("検査結果がありません")?;
-    let pages = usize::try_from(u64::from_be_bytes(header.try_into()?))?;
-    ensure!(
-        pages > 0 && pdf.starts_with(b"%PDF-"),
-        "PDF の生成に失敗しました"
-    );
+    let (pages, pdf) = run(bytes, |pdf| Ok((pdf.sizes().len(), pdf.redact(hits)?)))?;
     let mut masks_by_page = vec![0; pages];
     for hit in hits {
         *masks_by_page
             .get_mut(hit.page)
             .context("検査のページ数が不正です")? += 1;
     }
-    let sha256 = format!("{:x}", Sha256::digest(pdf));
-    write_new(path, pdf)?;
+    let sha256 = format!("{:x}", Sha256::digest(&pdf));
+    write_new(path, &pdf)?;
     Ok(RemovalReport {
         inspection: Inspection {
             pages,
@@ -209,17 +188,14 @@ pub fn save_with_report(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<Remov
 /// Check for text and annotations on all pages and black pixels at every supplied mask.
 /// This cannot detect missed regions or prove that arbitrary input lacks hidden objects.
 pub fn inspect_masks(output: &[u8], hits: &[Hit]) -> Result<Inspection> {
-    let pages = serde_json::from_slice(&with_layout(output, hits, "verify")?)?;
+    let pages = run(output, |pdf| {
+        pdf.verify_redaction(hits)?;
+        Ok(pdf.sizes().len())
+    })?;
     Ok(Inspection {
         pages,
         masks: hits.len(),
     })
-}
-
-fn with_layout<T: serde::Serialize>(bytes: &[u8], layout: &[T], action: &str) -> Result<Vec<u8>> {
-    let json = serde_json::to_vec(layout)?;
-    let length = (json.len() as u64).to_be_bytes();
-    run_parts(&[&length, &json, bytes], &[action])
 }
 
 pub fn write_new(path: &Path, output: &[u8]) -> Result<()> {

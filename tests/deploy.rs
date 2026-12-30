@@ -39,9 +39,7 @@ fn upgrade_metadata_and_relocated_tools() -> anyhow::Result<()> {
         );
         let bin = app.join("Contents/MacOS");
         let cli = bin.join("folium-cli");
-        for name in ["Folium", "folium-edit-pdf", "folium-pdf"] {
-            assert!(bin.join(name).is_file());
-        }
+        assert!(bin.join("Folium").is_file());
         let output = Command::new(&cli).arg("--version").output()?;
         assert_eq!(
             String::from_utf8(output.stdout)?.trim(),

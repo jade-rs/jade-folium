@@ -3,18 +3,39 @@ use folium::{
     batch::{Outcome, Task},
     compare,
     files::process_file,
-    pdf::Document,
+    pdf::{self, Document},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path, process::ExitCode};
 
 const HELP: &str = "folium inspect PDF...
+folium audit PDF...
 folium ocr|en|ja|en-compact|ja-compact OUTPUT_DIR PDF...
 folium compare|compare-ocr BEFORE.pdf AFTER.pdf
 folium license status|remove
 folium license activate LICENSE.json
 
 処理結果を入力順に 1 行ずつ JSON で出力します。ファイル番号とページ番号は 1 から始まります。";
+
+/// Report where hidden content is, but not the content: the output may end up in a log.
+fn audit(path: &Path) -> Result<Value> {
+    let audit = pdf::audit(&Document::open(path)?.source)?;
+    let numbers = |pages: &[usize]| pages.iter().map(|page| page + 1).collect::<Vec<_>>();
+    let findings: Vec<_> = audit
+        .findings
+        .iter()
+        .map(|finding| {
+            json!({
+                "kind": finding.kind, "page": finding.page.map(|page| page + 1),
+                "bounds": finding.bounds, "characters": finding.text.chars().count()
+            })
+        })
+        .collect();
+    Ok(json!({
+        "status": "audited", "pages": audit.pages, "findings": findings,
+        "image_only_pages": numbers(&audit.image_only_pages)
+    }))
+}
 
 fn run(args: &[OsString]) -> Result<ExitCode> {
     let (command, rest) = args
@@ -62,6 +83,9 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
             }
             return Ok(ExitCode::SUCCESS);
         }
+        ("audit", paths @ [_, ..]) => {
+            return Ok(report(paths, |_, path| audit(path)));
+        }
         ("inspect", [_, ..]) => (Task::Inspect, None, rest),
         ("ocr" | "en" | "ja" | "en-compact" | "ja-compact", [out, paths @ ..])
             if !paths.is_empty() =>
@@ -81,22 +105,24 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
         }
         _ => bail!("{HELP}"),
     };
-    let mut failed = false;
+    Ok(report(paths, |index, path| {
+        Ok(json!(process_file(path, task, index, directory)?))
+    }))
+}
+
+/// Print one line for each file, including the files that fail.
+fn report(paths: &[OsString], process: impl Fn(usize, &Path) -> Result<Value>) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
     for (index, path) in paths.iter().enumerate() {
-        let outcome = process_file(Path::new(path), task, index, directory).unwrap_or_else(|err| {
-            failed = true;
+        let mut entry = process(index, Path::new(path)).unwrap_or_else(|err| {
+            code = ExitCode::FAILURE;
             eprintln!("{} 件目の処理失敗　{err}", index + 1);
-            Outcome::Failed
+            json!(Outcome::Failed)
         });
-        let mut entry = json!(outcome);
         entry["index"] = json!(index + 1);
         println!("{entry}");
     }
-    Ok(if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    code
 }
 
 fn main() -> ExitCode {

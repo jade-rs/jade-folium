@@ -24,8 +24,7 @@ install -m 755 "target/$profile/folium" "$bin/folium-cli"
 for tool in folium-run folium-mcp; do
   install -m 755 "target/$profile/$tool" "$bin/$tool"
 done
-swiftc -O crates/folium-pdf/src/Pdf.swift -o "$bin/folium-pdf"
-swiftc -O crates/folium-edit/src/Edit.swift -o "$bin/folium-edit-pdf"
+python3 scripts/licenses.py "$app/Resources/licenses"
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

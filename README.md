@@ -6,7 +6,7 @@ macOS 上で PDF を読み、日本語 OCR、検索、記載情報の抽出、�
 
 ## サンプルを開く
 
-Apple Silicon の Mac で Xcode と Rust stable を用意し、リポジトリのルートで実行します。
+Apple Silicon の Mac で Xcode と rustup を用意し、リポジトリのルートで実行します。
 
 ```sh
 cargo build --locked
@@ -75,6 +75,17 @@ OCR は 1 ページ 5 分、翻訳は推論 1 回 10 分を超えると子プロ
 
 墨消し済み PDF の保存後、「前回の検査レポートを保存」で `inspection.json` を書き出せます。直前に保存した PDF の SHA-256、ページごとの墨消し件数、ページ寸法・文字層・注釈・黒塗りの検査結果を記録します。選択を変えても次に PDF を保存するまで内容は変わりません。別の文書を開く前に保存してください。
 
+## ブラウザで墨消し漏れを調べる
+
+黒い範囲の下の文字、見えない文字、注釈、文書のプロパティ、添付ファイルをブラウザの中で探します。範囲を選んで墨消しした PDF も保存できます。PDF はサーバーに送りません。ビルドには `wasm-bindgen` 0.2.128 と Python 3 が必要です。
+
+```sh
+./web/build.sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory web/dist
+```
+
+`http://127.0.0.1:8765` を開きます。`web/dist` は静的ファイルだけなので、そのまま配信できます。OCR、翻訳、AI による候補の検出はありません。PDF にフォントが入っていない文字はブラウザ版では描けないため、そのページでは見えない文字の検査を省き、画面に表示します。デスクトップでは `folium audit` が同じ検査を行います。
+
 ## 文書を比較する
 
 サンプルを開き、次のコマンドで改訂版を作ります。「文書比較」で `revision.pdf` を選ぶと、契約金額の変更と追加条項の 2 件が表示されます。左右キーで差分を移動し、Esc で閲覧に戻ります。
@@ -115,6 +126,7 @@ PDF の文字層と 144 dpi の描画を比較します。文字を抽出でき�
 ```sh
 cargo build --locked -p folium-cli
 target/debug/folium inspect target/sample.pdf target/revision.pdf
+target/debug/folium audit target/sample.pdf
 target/debug/folium compare target/sample.pdf target/revision.pdf
 target/debug/folium compare-ocr target/sample.pdf target/revision.pdf
 mkdir -p target/out
@@ -124,7 +136,7 @@ target/debug/folium en-compact target/out target/sample.pdf
 target/debug/folium license status
 ```
 
-`inspect`、`ocr`、`en`、`ja`、`en-compact`、`ja-compact` は GUI の一括処理と同じ関数で処理します。結果は入力順に 1 ファイル 1 行の JSON です。CLI は再開データを保存しません。`compare` は差分ごとに変更前後のページ番号と増減した行数を出力します。差分がなければ出力は空です。`compare-ocr` は文字層のないページを OCR し、認識エラー時は処理を終了します。終了コードは成功が 0、個別ファイルの失敗が 1、引数不正や処理全体の失敗が 2 です。
+`inspect`、`ocr`、`en`、`ja`、`en-compact`、`ja-compact` は GUI の一括処理と同じ関数で処理します。結果は入力順に 1 ファイル 1 行の JSON です。CLI は再開データを保存しません。`audit` は黒い範囲の下の文字、見えない文字、注釈、文書のプロパティ、添付ファイルを探し、種類、位置、文字数を出力します。原文は出力しません。見つかった場合も終了コードは 0 です。検出が 0 件でも墨消しの完全さは保証しません。`compare` は差分ごとに変更前後のページ番号と増減した行数を出力します。差分がなければ出力は空です。`compare-ocr` は文字層のないページを OCR し、認識エラー時は処理を終了します。終了コードは成功が 0、個別ファイルの失敗が 1、引数不正や処理全体の失敗が 2 です。
 
 `folium license activate 発行済み.json` で登録・更新、`folium license status` で確認、`folium license remove` で端末の登録を削除します。既存の PDF 機能はライセンスの状態に関係なく利用できます。[ライセンスの仕様](crates/folium-license/README.md) と [社内配布パッケージの作成・検証](docs/distribution.md) を参照してください。
 
@@ -132,8 +144,8 @@ target/debug/folium license status
 
 - Ruri が同じ行の項目名を日付、金額、法人名、人名に分類します。該当する形式の値と根拠行が原文に存在する場合に候補を表示します。表の復元や文章中の任意の値の抽出には未対応です。
 - 検査は指定された範囲が対象です。未選択の文字、画像中の検出漏れ、範囲外にはみ出した文字は残ることがあります。
-- 墨消し時は PDFKit で全ページを 144 dpi の画像に変換し、選択部分を塗って新しい PDF を作ります。検索、文字のコピー、フォームやリンクの操作はできなくなります。
-- 50 MiB、200 ページが上限です。総画素数が多い文書、回転や表示領域の原点にずれがあるページ、ロックされた PDF は開けません。PDF 処理は別プロセスで実行します。権限の制限は未実装です。
+- 墨消し時は全ページを 144 dpi の画像に変換し、選択部分を塗って新しい PDF を作ります。検索、文字のコピー、フォームやリンクの操作はできなくなります。
+- 50 MiB、200 ページが上限です。総画素数が多い文書とロックされた PDF は開けません。回転や表示領域のずれがあるページは、画面に表示される向きと位置で扱います。PDF は GUI や CLI と同じプロセスで処理します。不正な PDF で処理が異常終了した場合はエラーにしますが、メモリ不足までは防げません。
 
 ## Rust から使う
 
@@ -143,6 +155,8 @@ target/debug/folium license status
 [dependencies]
 folium = { path = "../jade-folium/crates/folium" }
 ```
+
+PDF エンジンは Darkline が修正した依存クレートを必要とします。Cargo は利用側のルートにある指定しか読まないため、[このリポジトリの Cargo.toml](Cargo.toml) の `[patch.crates-io]` を同じ内容で追加してください。
 
 ```rust
 use folium::{Book, Language};
@@ -167,6 +181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | [folium-run](crates/folium-run/src/lib.rs) | `run` が JSON Lines を順に読み、行ごとの処理結果と集計を返す |
 | [folium](crates/folium/src/lib.rs) | `Book` がページ単位の処理結果を保持し、一括処理と保存を担当 |
 | [folium-pdf](crates/folium-pdf/src/lib.rs) | `Document::open`、`page_image`、`thumbnails`、`Review`、墨消し用の `save_masks`、検査結果付きの `save_with_report`、再検査用の `inspect_masks`、`translated_pdf` |
+| [folium-engine](crates/folium-engine/src/lib.rs) | `Pdf` がバイト列を受け取り、描画、本文と座標、墨消し、漏れ検査、文字の置き換え、並べ替え、検索用文字層の追加を行う。ファイルもプロセスも使わず、ブラウザ版と共通 |
 | [folium-edit](crates/folium-edit/src/lib.rs) | `Editor` で原本のページ順を編集し、履歴を移動して別名で保存 |
 | [folium-license](crates/folium-license/src/lib.rs) | `Store` で署名済みライセンスを登録・検証・削除 |
 | [folium-compare](crates/folium-compare/src/lib.rs) | `compare` で差分ページと変更行を取得。`compare_with_ocr` に `&Ocr` を渡すとスキャンも認識 |
@@ -178,7 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `Book::find` と `Book::suggest_redactions` はページ・原文・座標を持つ候補を返します。`Redactions::new(&book)` に `add` で候補を追加し、`toggle` で選択を切り替えます。`export` で得た選択範囲を `pdf::save_masks` に渡します。
 
-PDF 機能は macOS の PDFKit とビルド時に生成する Swift 実行ファイルを使います。モデルと推論用の実行ファイルは別途必要です。既定では上記セットアップ先を参照します。別の場所に配置した場合は各エンジンの `new` にディレクトリを渡し、`Engines` にまとめて `Book::with_engines` に指定できます。`save_translation` は墨消しを適用しません。
+PDF 機能は Rust だけで動きます。[Darkline](https://github.com/anomalyco/darkline) の `reader-core` と `reader-ops` をコミット固定で使い、[folium-engine](crates/folium-engine/src/lib.rs) が座標の変換と保存後の再検査を受け持ちます。モデルと推論用の実行ファイルは別途必要です。既定では上記セットアップ先を参照します。別の場所に配置した場合は各エンジンの `new` にディレクトリを渡し、`Engines` にまとめて `Book::with_engines` に指定できます。`save_translation` は墨消しを適用しません。
 
 ## 検証
 

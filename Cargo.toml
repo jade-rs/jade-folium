@@ -21,3 +21,38 @@ tempfile = "3"
 
 [profile.dev]
 debug = 0
+
+# Drawing a page is unusably slow without optimization.
+[profile.dev.package.reader-core]
+opt-level = 2
+[profile.dev.package.reader-ops]
+opt-level = 2
+[profile.dev.package.hayro-syntax]
+opt-level = 2
+[profile.dev.package.hayro-interpret]
+opt-level = 2
+[profile.dev.package.hayro-font]
+opt-level = 2
+[profile.dev.package.vello_cpu]
+opt-level = 2
+[profile.dev.package.vello_common]
+opt-level = 2
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+[profile.dev.package.fdeflate]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+
+# Darkline (MIT OR Apache-2.0) fixes these crates in its own tree. Cargo reads patches only from
+# the workspace being built, so a project that depends on folium-engine by path needs them too.
+[patch.crates-io]
+hayro-syntax = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+hayro-interpret = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+hayro-font = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+hayro-cmap = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+hayro-jpeg2000 = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+hayro-jbig2 = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+zune-jpeg = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+vello_common = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }
+vello_cpu = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3" }

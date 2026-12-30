@@ -6,10 +6,10 @@ use folium::{
 };
 use std::{io, mem::MaybeUninit, path::PathBuf};
 
-fn peak_bytes(who: libc::c_int) -> io::Result<libc::c_long> {
+fn peak_bytes() -> io::Result<libc::c_long> {
     let mut stats = MaybeUninit::<libc::rusage>::uninit();
     // SAFETY: getrusage fills the supplied struct on success.
-    if unsafe { libc::getrusage(who, stats.as_mut_ptr()) } != 0 {
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, stats.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the call above succeeded. Darwin reports ru_maxrss in bytes.
@@ -40,11 +40,6 @@ fn main() -> Result<()> {
     }
     ensure!(queue.results().len() == count);
     ensure!(checkpoint.load()?.is_none());
-    println!(
-        "{} {} {}",
-        count,
-        peak_bytes(libc::RUSAGE_SELF)?,
-        peak_bytes(libc::RUSAGE_CHILDREN)?
-    );
+    println!("{count} {}", peak_bytes()?);
     Ok(())
 }
