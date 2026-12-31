@@ -54,10 +54,9 @@ pub struct Store {
 
 impl Store {
     pub fn local() -> Result<Self> {
-        let home = std::env::home_dir().context("ホームディレクトリがありません")?;
         Ok(Self::new(
-            home.join("Library/Application Support/Folium"),
-            "/Library/Application Support/Folium/issuer.pub",
+            folium_paths::user()?,
+            folium_paths::shared().join("issuer.pub"),
         ))
     }
 

@@ -35,7 +35,7 @@ pub struct Extractor {
 impl Default for Extractor {
     fn default() -> Self {
         if option_env!("FOLIUM_DISTRIBUTION").is_some() {
-            return Self::new("/Library/Application Support/Folium/extraction");
+            return Self::new(folium_paths::shared().join("extraction"));
         }
         Self::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extraction"))
     }
@@ -46,7 +46,11 @@ impl Extractor {
     }
     pub fn extract(&self, texts: &[String]) -> Result<Vec<Field>> {
         let root = &self.root;
-        let mut cmd = Command::new(root.join(".venv/bin/python"));
+        let mut cmd = Command::new(root.join(if cfg!(windows) {
+            ".venv/Scripts/python.exe"
+        } else {
+            ".venv/bin/python"
+        }));
         cmd.arg("-I").arg(root.join("extract.py"));
         let out = process(&mut cmd, &serde_json::to_vec(texts)?)
             .context("Ruri を起動できません。抽出環境を確認してください")?;

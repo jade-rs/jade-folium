@@ -20,11 +20,15 @@ pub struct Document {
     pub source: Arc<Vec<u8>>,
 }
 
-/// Open the PDF and run one operation on it. Hostile files can trip an internal check of the
-/// PDF engine, which must cost the user this operation and not the application.
-fn run<T>(bytes: &[u8], operation: impl FnOnce(&Pdf) -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(|| operation(&Pdf::open(bytes.to_vec())?)))
+/// Hostile files can trip an internal check of the PDF engine, which must cost the user this
+/// operation and not the application.
+pub fn guarded<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(operation))
         .unwrap_or_else(|_| Err(anyhow!("PDF を処理できませんでした")))
+}
+
+fn run<T>(bytes: &[u8], operation: impl FnOnce(&Pdf) -> Result<T>) -> Result<T> {
+    guarded(|| operation(&Pdf::open(bytes.to_vec())?))
 }
 impl Document {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -202,7 +206,8 @@ pub fn write_new(path: &Path, output: &[u8]) -> Result<()> {
     persist_new(path, output, "pdf")
 }
 
-fn persist_new(path: &Path, output: &[u8], extension: &str) -> Result<()> {
+/// Write a file that must not exist yet, complete or not at all.
+pub fn persist_new(path: &Path, output: &[u8], extension: &str) -> Result<()> {
     ensure!(
         path.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(extension)),

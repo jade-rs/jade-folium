@@ -97,6 +97,22 @@ pub fn paper(image: &Bitmap, bounds: Bounds, size: [f32; 2], column: bool) -> [u
     })
 }
 
+/// The color of the marks on the paper: the pixel furthest from the paper's color.
+pub fn ink(image: &Bitmap, bounds: Bounds, size: [f32; 2]) -> [u8; 3] {
+    let paper = paper(image, bounds, size, is_column(bounds));
+    let [left, top, right, bottom] = pixels(image, bounds, size);
+    let stride = image.width as usize * 4;
+    let rows = image.data.chunks_exact(stride).take(bottom).skip(top);
+    rows.flat_map(|row| row[left * 4..right * 4].as_chunks::<4>().0)
+        .map(|p| [p[0], p[1], p[2]])
+        .max_by_key(|p| {
+            (0..3)
+                .map(|c| u32::from(p[c].abs_diff(paper[c])))
+                .sum::<u32>()
+        })
+        .unwrap_or_default()
+}
+
 pub fn is_dark([r, g, b]: [u8; 3]) -> bool {
     0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32 <= 127.
 }
@@ -129,35 +145,8 @@ impl Pages {
         Ok(())
     }
 
-    /// Fit one line of text into its box. In a column, run it from top to bottom.
     pub fn text(&mut self, page: usize, line: &Line, size: [f32; 2], gray: f64) -> Result<()> {
-        let [x0, y0, x1, y1] = to_top(line.bounds, size).map(f64::from);
-        let column = is_column(line.bounds) && line.text.chars().count() > 1;
-        let (mut w, mut h) = (x1 - x0, y1 - y0);
-        if column {
-            (w, h) = (h, w);
-        }
-        let font = FontSpec::Standard(StandardFont::Helvetica);
-        let width = measure(&font, &line.text, 1.)?;
-        ensure!(width > 0., "訳文に表示できる文字がありません");
-        // Ascent and descent of Japanese and Latin fallback fonts stay within 1.2 em.
-        let em = 0.99 * (w / width).min(h / 1.2);
-        // Centered on the box, then turned about its center.
-        let (cx, cy) = ((x0 + x1) / 2., (y0 + y1) / 2.);
-        let ascent = 0.718 * em;
-        let top = cy + 0.35 * em - ascent;
-        self.doc.apply_unrecorded(Op::AddText {
-            page,
-            item: TextBox {
-                text: line.text.clone(),
-                rect: [cx - w / 2., top, cx + w / 2., 2. * cy - top],
-                font,
-                size: em,
-                color: [gray; 3],
-                rotate_deg: if column { -90. } else { 0. },
-                ..TextBox::default()
-            },
-        })?;
+        self.doc.apply_unrecorded(fitted(page, line, size, gray)?)?;
         Ok(())
     }
 
@@ -166,20 +155,64 @@ impl Pages {
     }
 }
 
+/// Fit one line of text into its box. In a column, run it from top to bottom.
+pub fn fitted(page: usize, line: &Line, size: [f32; 2], gray: f64) -> Result<Op> {
+    let [x0, y0, x1, y1] = to_top(line.bounds, size).map(f64::from);
+    let column = is_column(line.bounds) && line.text.chars().count() > 1;
+    let (mut w, mut h) = (x1 - x0, y1 - y0);
+    if column {
+        (w, h) = (h, w);
+    }
+    let font = FontSpec::Standard(StandardFont::Helvetica);
+    let width = measure(&font, &line.text, 1.)?;
+    ensure!(width > 0., "訳文に表示できる文字がありません");
+    // Ascent and descent of Japanese and Latin fallback fonts stay within 1.2 em.
+    let em = 0.99 * (w / width).min(h / 1.2);
+    // Centered on the box, then turned about its center.
+    let (cx, cy) = ((x0 + x1) / 2., (y0 + y1) / 2.);
+    let ascent = 0.718 * em;
+    let top = cy + 0.35 * em - ascent;
+    Ok(Op::AddText {
+        page,
+        item: TextBox {
+            text: line.text.clone(),
+            rect: [cx - w / 2., top, cx + w / 2., 2. * cy - top],
+            font,
+            size: em,
+            color: [gray; 3],
+            rotate_deg: if column { -90. } else { 0. },
+            ..TextBox::default()
+        },
+    })
+}
+
 /// Whether two images differ only by shifts of up to one pixel. The outlines of small letters
 /// are fitted to the pixel grid by a font's other letters, so the same words set in another
 /// subset of the font move that much.
 pub fn alike(a: &Bitmap, b: &Bitmap) -> bool {
+    alike_outside(a, b, &[], [1.; 2])
+}
+
+/// `alike`, ignoring the pixels the areas touch.
+pub fn alike_outside(a: &Bitmap, b: &Bitmap, areas: &[Bounds], size: [f32; 2]) -> bool {
     const TOLERANCE: u8 = 24;
     let [w, h] = [a.width as usize, a.height as usize];
     if a.data == b.data {
         return true;
     }
+    let areas: Vec<_> = areas.iter().map(|area| pixels(a, *area, size)).collect();
+    let ignored = |x: usize, y: usize| {
+        let mut areas = areas.iter();
+        areas.any(|&[left, top, right, bottom]| {
+            (left..right).contains(&x) && (top..bottom).contains(&y)
+        })
+    };
     let near = |from: &Bitmap, to: &Bitmap| {
         (0..h).all(|y| {
             (0..w).all(|x| {
                 let at = (y * w + x) * 4;
                 from.data[at..at + 3] == to.data[at..at + 3]
+                    || ignored(x, y)
                     || (0..3).all(|channel| {
                         let (mut low, mut high) = (255, 0);
                         for y in y.saturating_sub(1)..(y + 2).min(h) {

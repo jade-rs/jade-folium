@@ -5,8 +5,17 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+folium-paths = { path = "../folium-paths" }
 folium-layout = { path = "../folium-layout" }
+
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(windows)'.dependencies]
+tempfile = "3"
+
 [dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

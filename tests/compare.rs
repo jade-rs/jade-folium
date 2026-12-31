@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::{compare::compare, pdf::Document};
 use serde_json::json;
 use std::{collections::HashMap, fs, process::Command};

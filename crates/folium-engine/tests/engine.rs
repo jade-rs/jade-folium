@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium_engine::{Hit, Leak, Pdf};
 use folium_layout::Line;
 

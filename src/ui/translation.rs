@@ -1,20 +1,65 @@
 use super::*;
+use folium::Known;
 
 impl Folium {
+    /// Ask for the earlier original and its translated copy, then translate only what changed.
+    pub(crate) fn retranslate(&mut self, cx: &mut Context<Self>) {
+        let ask = |prompt: &'static str| PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        };
+        let original = cx.prompt_for_paths(ask("前の版の原本を選択"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(original))) = original.await else {
+                return;
+            };
+            let Ok(translated) =
+                cx.update(|cx| cx.prompt_for_paths(ask("前の版の翻訳済み PDF を選択")))
+            else {
+                return;
+            };
+            let Ok(Ok(Some(translated))) = translated.await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                let Some(mut book) = app.book.clone().filter(|_| app.busy.is_none()) else {
+                    return;
+                };
+                let lang = app.language();
+                app.job(
+                    "変わった行を翻訳中",
+                    cx,
+                    move || {
+                        let [original, translated] =
+                            [original, translated].map(|paths| Document::open(&paths[0]));
+                        let known = Known::from_files(&original?, &translated?)?;
+                        let count = book.translate_changes(&known, lang, |_| true)?;
+                        Ok((book, count))
+                    },
+                    |app, (book, count), _| {
+                        app.book = Some(book);
+                        app.notice = Some(Ok(format!(
+                            "{count} 行を新しく翻訳し、ほかの行は前の版の訳を使いました。"
+                        )));
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn translation_review(&self, book: &Book, cx: &Context<Self>) -> Div {
         let mut list = div().flex().flex_col().gap_3();
         let Some(start) = self.review_start else {
-            return list.child(
-                self.control(
-                    "review-lines",
-                    "原文と照合・修正",
-                    Action::ReviewLines(Some(0)),
-                    true,
-                    cx,
-                )
-                .border_1()
-                .border_color(rgb(LINE)),
-            );
+            return list.child(self.secondary(
+                "review-lines",
+                "原文と照合・修正",
+                Action::ReviewLines(Some(0)),
+                true,
+                cx,
+            ));
         };
         let source = book.source_lines(self.page).unwrap();
         let lines = book.pages()[self.page]
@@ -120,13 +165,13 @@ impl Folium {
             )
             .child(input);
         if let Some(Err(err)) = &self.notice {
-            panel = panel.child(muted(err.clone()).text_color(rgb(0xa63d1a)));
+            panel = panel.child(muted(err.clone()).text_color(rgb(ALERT)));
         }
         div()
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x16251f55))
+            .bg(rgba(0x171a1959))
             .flex()
             .justify_center()
             .items_center()

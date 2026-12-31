@@ -8,14 +8,26 @@ use folium_layout::Line;
 use reader_core::{CancelToken, Document, Rect, RenderRequest, TextPage};
 use reader_ops::{
     edit::{self, Op, PlaceOpts, scan::LayerWord},
-    pdf::doc::{EditDoc, SaveMode, SaveOptions},
+    pdf::{
+        doc::{EditDoc, SaveMode, SaveOptions},
+        source::Source,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock};
 
 mod audit;
+mod export;
 mod raster;
+mod replace;
+mod session;
+mod vertical;
 pub use audit::{Audit, Finding, Leak};
+pub use export::Format;
+pub use session::{
+    Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Ink, Mark, Note, Picture, Place,
+    Session, Shape, Style, image_size,
+};
 
 pub const MAX_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_PAGES: usize = 200;
@@ -130,6 +142,12 @@ impl Pdf {
         Ok(index)
     }
 
+    /// The text of one page, line by line in reading order.
+    pub fn lines(&self, page: usize) -> Result<Vec<Line>> {
+        let text = self.doc.text_page(page)?;
+        Ok(text_lines(&text, self.size(page)?))
+    }
+
     fn render(&self, page: usize, scale: f32) -> Result<reader_core::Bitmap> {
         self.size(page)?;
         let image = self
@@ -222,12 +240,18 @@ impl Pdf {
         Ok(())
     }
 
-    /// Put translated lines over an image of the original page, each in its source line's box.
+    /// Put each translated line in its source line's box, in the original's structure.
+    /// A page whose content cannot be rewritten makes the copy a set of page images instead.
     pub fn translate(&self, pages: &[&[Line]]) -> Result<Vec<u8>> {
         ensure!(
             pages.len() == self.sizes.len(),
             "翻訳結果のページ数が一致しません"
         );
+        self.replace_lines(pages)
+            .or_else(|_| self.translate_images(pages))
+    }
+
+    fn translate_images(&self, pages: &[&[Line]]) -> Result<Vec<u8>> {
         let mut out = raster::Pages::new(&self.sizes)?;
         for (page, (lines, &size)) in pages.iter().zip(&self.sizes).enumerate() {
             let mut image = self.render(page, SCALE)?;
@@ -258,11 +282,13 @@ impl Pdf {
         Ok(bytes)
     }
 
-    fn edit(&self) -> Result<EditDoc> {
+    fn source(&self) -> Result<Arc<Source>> {
         let file = self.doc.engine_file().context("PDF を編集できません")?;
-        Ok(EditDoc::open(Arc::new(
-            reader_ops::pdf::source::Source::from_engine(file, None, 0)?,
-        )))
+        Ok(Arc::new(Source::from_engine(file, None, 0)?))
+    }
+
+    fn edit(&self) -> Result<EditDoc> {
+        Ok(EditDoc::open(self.source()?))
     }
 
     /// Keep the listed original pages, in the listed order. A page may repeat.
@@ -474,15 +500,66 @@ fn text_lines(text: &TextPage, size: [f32; 2]) -> Vec<Line> {
             if char.c == ' ' && gap.width().max(gap.height()) > height {
                 push(start..i);
                 start = i + 1;
+            } else if i > start && is_stop(char.c) {
+                // In a column set from a horizontal font, a stop overlaps the cell above it.
+                let before = text.chars[i - 1].quad.bbox();
+                if gap.y0 - before.y0 > 0.25 * height && gap.x0 - before.x0 > 0. {
+                    push(start..i);
+                    start = i;
+                }
             }
         }
         push(start..line.chars.end);
     }
-    join_columns(out)
+    in_order(join_columns(out))
+}
+
+/// Text arrives in the order it is drawn, and an edited line is drawn last. Put a line that was
+/// drawn out of turn next to the one right above or below it.
+fn in_order(lines: Vec<Line>) -> Vec<Line> {
+    // Whether `b` is the next line under `a`.
+    let follows = |a: &Line, b: &Line| {
+        let ([[ax, ay], [aw, ah]], [[bx, by], [bw, bh]]) = (a.bounds, b.bounds);
+        let height = ah.max(bh);
+        !is_column(a.bounds)
+            && !is_column(b.bounds)
+            && (0.6 * height..=3.5 * height).contains(&(ay - by))
+            && (ax - bx).abs() <= 2.3 * height
+            && ax.max(bx) < (ax + aw).min(bx + bw)
+    };
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let [_, y] = line.bounds[0];
+        let slack = line.bounds[1][1] * 0.5;
+        let below = |other: &Line| other.bounds[0][1] < y - slack;
+        let at = out
+            .iter()
+            .rposition(|above| follows(above, &line))
+            .map(|i| i + 1)
+            .filter(|&i| i < out.len() && out[i..].iter().all(below))
+            .or_else(|| {
+                let mut at = out.iter().position(|under| follows(&line, under))?;
+                // The rest of a table row stays to the right.
+                while at > 0
+                    && (out[at - 1].bounds[0][1] - y).abs() <= slack
+                    && out[at - 1].bounds[0][0] > line.bounds[0][0]
+                {
+                    at -= 1;
+                }
+                Some(at)
+            });
+        out.insert(at.unwrap_or(out.len()), line);
+    }
+    out
+}
+
+fn is_stop(c: char) -> bool {
+    matches!(c, '、' | '。' | '，' | '．')
 }
 
 /// Vertical text arrives as one line per character, top to bottom. Join each column.
-/// Its cells touch, while the lines of horizontal text leave a gap between them.
+/// Its cells touch, while the lines of horizontal text leave a gap between them. A comma or a
+/// full stop drawn from a horizontal font sits up and right of its cell.
 fn join_columns(lines: Vec<Line>) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     let mut em = 0.;
@@ -493,6 +570,15 @@ fn join_columns(lines: Vec<Line>) -> Vec<Line> {
             let gap = bottom - (y + h);
             let japanese =
                 |text: &str| text.chars().any(|c| ('\u{3040}'..='\u{9fff}').contains(&c));
+            let mark = line.text.chars().count() == 1 && line.text.ends_with(is_stop);
+            if mark
+                && (0. ..=0.85 * em).contains(&(x - left))
+                && (-0.85 * em..=-0.4 * em).contains(&gap)
+            {
+                column.text.push_str(&line.text);
+                column.bounds = [[left, bottom - em], [width, height + em]];
+                continue;
+            }
             if width.max(w) <= em * 1.25
                 && (left + width / 2. - x - w / 2.).abs() <= em * 0.25
                 && (-0.4 * em..=0.3 * em).contains(&gap)

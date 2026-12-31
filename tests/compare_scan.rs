@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::{
     compare::{compare, compare_with_ocr},
     ocr::Ocr,

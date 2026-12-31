@@ -2,6 +2,7 @@ mod workspace;
 use workspace::{Comparison, Jobs, View, Work};
 mod icons;
 mod search;
+mod theme;
 use folium::{Redactions, search::Search};
 use search::SearchInput;
 
@@ -65,6 +66,8 @@ struct Folium {
 enum Action {
     Work(Work),
     Edit(Edit),
+    /// Open a file and start with this tab.
+    Begin(Tab),
     Open,
     Save,
     Turn(usize),
@@ -78,6 +81,7 @@ enum Action {
     OcrAll,
     TranslateAll,
     SaveTranslation,
+    Retranslate,
     Stop,
     Ocr,
     Translate,
@@ -139,6 +143,11 @@ impl Folium {
                 })
                 .detach();
                 *app = Self {
+                    tab: if app.book.is_none() {
+                        app.tab
+                    } else {
+                        Tab::Text
+                    },
                     input: Some(input),
                     jobs: std::mem::take(&mut app.jobs),
                     thumbnails: vec![None; book.pages().len()],
@@ -269,6 +278,35 @@ impl Folium {
         })
         .detach();
     }
+    /// Handle a key in the editor. False leaves it to the workspace.
+    fn edit_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = &self.draft else {
+            return false;
+        };
+        let typing = draft.typing(window, cx);
+        if typing.is_some_and(|input| input.read(cx).composing()) {
+            return true;
+        }
+        let edit = match (key.modifiers.secondary(), key.key.as_str()) {
+            (true, "z") if key.modifiers.shift => Edit::Redo,
+            (true, "y") => Edit::Redo,
+            (true, "z") => Edit::Undo,
+            (true, "enter") => Edit::Apply,
+            (false, "escape") if typing.is_some() => {
+                window.blur();
+                return true;
+            }
+            (false, "escape") if draft.has_target() => Edit::Clear,
+            (false, "escape") => return false,
+            _ if typing.is_some() => return true,
+            (false, "backspace" | "delete") if draft.has_target() => Edit::Delete,
+            (false, "left") if draft.page() > 0 => Edit::Select(draft.page() - 1),
+            (false, "right") => Edit::Select(draft.page() + 1),
+            _ => return true,
+        };
+        self.act(Action::Edit(edit), cx);
+        true
+    }
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         if matches!(action, Action::Stop)
             && let Some(batch) = &mut self.batch
@@ -310,7 +348,10 @@ impl Folium {
             self.workspace(work, cx);
             return;
         }
-        if matches!(action, Action::Open) {
+        if let Action::Begin(tab) = action {
+            self.tab = tab;
+        }
+        if matches!(action, Action::Open | Action::Begin(_)) {
             let result = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
@@ -327,6 +368,10 @@ impl Folium {
             .detach();
             return;
         }
+        if matches!(action, Action::Retranslate) {
+            self.retranslate(cx);
+            return;
+        }
         let lang = self.language();
         let Some(book) = self.book.as_mut() else {
             return;
@@ -336,7 +381,13 @@ impl Folium {
         let page = &book.pages()[p];
         let text = book.text(p).unwrap();
         match action {
-            Action::Edit(_) | Action::Work(_) | Action::Open | Action::Dismiss | Action::Stop => (),
+            Action::Edit(_)
+            | Action::Work(_)
+            | Action::Open
+            | Action::Begin(_)
+            | Action::Retranslate
+            | Action::Dismiss
+            | Action::Stop => (),
             Action::Tools => self.hide_tools = !self.hide_tools,
             Action::Sidebar => {
                 self.hide_pages = !self.hide_pages;
@@ -514,13 +565,14 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1140.), px(790.)),
+                    size(px(1200.), px(800.)),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Folium".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(18.), px(20.))),
+                    // Windows draws no buttons on a transparent title bar.
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: Some(point(px(18.), px(19.))),
                 }),
                 window_min_size: Some(size(px(890.), px(560.))),
                 ..Default::default()
@@ -529,7 +581,7 @@ fn main() {
                 cx.new(|cx| {
                     cx.observe_keystrokes(|app: &mut Folium, event, window, cx| {
                         let key = &event.keystroke;
-                        let command = key.modifiers.platform;
+                        let command = key.modifiers.secondary();
                         if let Some((_, input)) = &app.correction
                             && !(command && matches!(key.key.as_str(), "q" | "w"))
                         {
@@ -545,15 +597,7 @@ fn main() {
                         if app.view != View::Reader
                             && !(command && matches!(key.key.as_str(), "q" | "w"))
                         {
-                            if app.view == View::Edit && command && key.key.as_str() == "z" {
-                                app.act(
-                                    Action::Edit(if key.modifiers.shift {
-                                        Edit::Redo
-                                    } else {
-                                        Edit::Undo
-                                    }),
-                                    cx,
-                                );
+                            if app.view == View::Edit && app.edit_key(key, window, cx) {
                                 return;
                             }
                             let work = match (app.view, key.key.as_str()) {

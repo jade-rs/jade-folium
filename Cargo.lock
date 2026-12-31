@@ -1412,7 +1412,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1626,11 +1626,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "folium-check"
+version = "0.1.0"
+dependencies = [
+ "folium-layout",
+ "serde",
+]
+
+[[package]]
 name = "folium-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "folium",
+ "folium-check",
+ "folium-edit",
  "folium-license",
  "serde_json",
  "tempfile",
@@ -1653,8 +1663,12 @@ name = "folium-edit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "folium-engine",
+ "folium-layout",
  "folium-pdf",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tenkei",
 ]
@@ -1664,14 +1678,17 @@ name = "folium-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "folium-layout",
  "png 0.18.1",
  "reader-core",
+ "reader-export",
  "reader-ops",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-linebreak",
 ]
 
 [[package]]
@@ -1679,6 +1696,7 @@ name = "folium-extract"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "folium-paths",
  "serde",
  "serde_json",
 ]
@@ -1688,6 +1706,7 @@ name = "folium-layout"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1696,6 +1715,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "folium-paths",
  "ring",
  "serde",
  "serde_json",
@@ -1720,10 +1740,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "folium-layout",
+ "folium-paths",
  "libc",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "folium-paths"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]
@@ -1769,8 +1797,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "folium-layout",
+ "folium-paths",
  "libc",
  "rustix 1.1.6",
+ "tempfile",
 ]
 
 [[package]]
@@ -2939,7 +2969,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "folium",
+ "folium-check",
  "folium-edit",
+ "folium-paths",
  "gpui",
  "serde",
  "serde_json",
@@ -4194,7 +4226,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4453,6 +4485,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-export"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/darkline?rev=c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3#c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3"
+dependencies = [
+ "png 0.18.1",
+ "reader-core",
+ "rust_xlsxwriter",
+ "zip",
+]
+
+[[package]]
 name = "reader-ops"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/darkline?rev=c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3#c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3"
@@ -4654,6 +4697,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust_xlsxwriter"
+version = "0.105.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "zip",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4697,7 +4751,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5476,10 +5530,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand 2.5.0",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5833,6 +5887,12 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
 ]
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typeid"
@@ -6331,7 +6391,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -6832,7 +6892,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7171,6 +7231,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "9.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.4",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix 0.32.0",
+ "typed-path",
+ "windows-sys 0.101.0",
+ "zeroize",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7181,6 +7261,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

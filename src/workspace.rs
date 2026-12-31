@@ -59,16 +59,10 @@ pub(super) enum Work {
     Receipt,
 }
 
-fn checkpoint_folder() -> anyhow::Result<PathBuf> {
-    Ok(std::env::home_dir()
-        .ok_or_else(|| anyhow::anyhow!("ホームディレクトリがありません"))?
-        .join("Library/Application Support/Folium"))
-}
-
 impl Jobs {
     fn save_progress(&mut self) -> anyhow::Result<()> {
         if self.checkpoint.is_none() {
-            let store = Checkpoint::open(&checkpoint_folder()?)?;
+            let store = Checkpoint::open(&folium_paths::user()?)?;
             anyhow::ensure!(
                 store.load()?.is_none(),
                 "未完了の一括処理があります。アプリを開き直してください"
@@ -88,7 +82,7 @@ impl Jobs {
 
 impl Folium {
     pub(super) fn restore_jobs(&mut self) -> anyhow::Result<()> {
-        let folder = checkpoint_folder()?;
+        let folder = folium_paths::user()?;
         if !folder.join("pending.json").try_exists()? {
             return Ok(());
         }

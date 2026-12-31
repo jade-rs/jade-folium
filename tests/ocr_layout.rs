@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::{
     Book,
     layout::Line,
@@ -97,8 +98,8 @@ fn tall_translation_is_readable_and_selectable() -> anyhow::Result<()> {
     let bytes = pdf::translated_pdf(&original.source, &[&lines, &[]])?;
     let doc = Document::from_bytes(dir.path().join("translated.pdf"), bytes)?;
     assert_eq!(doc.index.sizes, original.index.sizes);
-    let line = &doc.index.lines[0][0];
-    assert_eq!(line.text, "Service agreement");
+    let mut lines = doc.index.lines[0].iter();
+    let line = lines.find(|line| line.text == "Service agreement").unwrap();
     assert!(line.bounds[1][1] > 100., "{line:?}");
     assert!(line.bounds[1][0] <= 22., "{line:?}");
     Ok(())

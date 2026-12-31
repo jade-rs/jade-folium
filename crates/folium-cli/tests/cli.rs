@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::batch::{Outcome, Queue, Task};
 use serde_json::{Value, json};
 use std::{fs, process::Command};
@@ -129,5 +130,53 @@ trailer <</Root 1 0 R>>
         (&json!(1), &json!(6))
     );
     assert_eq!(rows[1], json!({"status": "failed", "index": 2}));
+    Ok(())
+}
+
+#[test]
+fn a_file_is_edited_checked_and_exported() -> anyhow::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name);
+    let status = Command::new("swift")
+        .arg(root.join("examples/sample.swift"))
+        .arg(path("in.pdf"))
+        .status()?;
+    assert!(status.success());
+    let run = |args: &[&str]| -> anyhow::Result<(bool, Value)> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_folium"));
+        let out = command.current_dir(dir.path()).args(args).output()?;
+        let value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        Ok((out.status.success(), value))
+    };
+    let rows = [
+        ("小計", "100,000"),
+        ("消費税", "10,000"),
+        ("合計", "120,000"),
+    ];
+    let mut edits = vec![json!({"replace_all": {"find": "青葉", "with": "若葉"}})];
+    for (i, (label, amount)) in rows.iter().enumerate() {
+        for (x, text) in [(300., label), (400., amount)] {
+            edits.push(json!({"add_text": {
+                "page": 1, "bounds": [[x, 200. - 20. * i as f32], [90., 16.]],
+                "text": text, "style": {"size": 11.}
+            }}));
+        }
+    }
+    fs::write(path("edits.json"), serde_json::to_vec(&edits)?)?;
+    let (done, report) = run(&["edit", "edits.json", "in.pdf", "out.pdf"])?;
+    assert!(done && report["edits"] == 7, "{report}");
+    let (done, _) = run(&["edit", "edits.json", "in.pdf", "out.pdf"])?;
+    assert!(!done, "an existing file is kept");
+
+    let (done, report) = run(&["check", "out.pdf"])?;
+    assert!(done);
+    assert_eq!(report["findings"][0]["kind"], "total", "{report}");
+    assert_eq!(report["findings"][0]["page"], 2);
+
+    let (done, report) = run(&["export", "md", ".", "out.pdf"])?;
+    assert!(done);
+    let text = fs::read_to_string(path(report["output"].as_str().unwrap()))?;
+    assert!(text.contains("若葉") && !text.contains("青葉"), "{text}");
     Ok(())
 }

@@ -33,6 +33,9 @@ impl AssetSource for Icons {
             "save" => "M12 3V15M7 10L12 15L17 10M4 15V20H20V15",
             "page" => "M5 3H14L19 8V21H5ZM14 3V8H19M9 12H15M9 16H14",
             "mark" => "M3 9L12 4L21 9L12 14ZM3 13L12 18L21 13M3 17L12 22L21 17",
+            "undo" => "M8 5L4 9L8 13M4 9H14A5 5 0 0 1 14 19H9",
+            "redo" => "M16 5L20 9L16 13M20 9H10A5 5 0 0 0 10 19H15",
+            "alert" => "M12 8V13M12 16V16.5M12 3A9 9 0 1 1 11.9 3",
             _ => return Ok(None),
         };
         let svg = format!(
@@ -46,7 +49,7 @@ impl AssetSource for Icons {
 }
 pub fn icon(name: &'static str) -> Svg {
     svg()
-        .text_color(rgb(0x414943))
+        .text_color(rgb(crate::theme::INK))
         .path(name)
         .size(px(16.))
         .flex_none()

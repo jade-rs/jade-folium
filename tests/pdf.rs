@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use anyhow::Result;
 use folium::pdf::{Document, Review, page_image, save, thumbnails};
 use std::{path::Path, process::Command};

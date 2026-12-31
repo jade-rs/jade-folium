@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use folium_license::{Status, Store};

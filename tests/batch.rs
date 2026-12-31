@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::batch::{Checkpoint, Outcome, Queue, Task};
 use serde::Deserialize;
 use serde_json::{Value, json};

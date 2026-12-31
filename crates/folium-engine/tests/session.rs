@@ -1,0 +1,562 @@
+#![cfg(target_os = "macos")]
+use folium_engine::*;
+use folium_layout::Line;
+
+fn ink(width: f32) -> Ink {
+    Ink {
+        stroke: Some([0.; 3]),
+        fill: None,
+        width,
+    }
+}
+
+fn add(session: &mut Session, page: usize, x: f32, y: f32, w: f32, text: &str, align: Align) {
+    let style = Style {
+        size: 11.,
+        align,
+        ..Style::default()
+    };
+    let bounds = [[x, y], [w, 16.]];
+    let text = text.into();
+    session
+        .apply(Edit::AddText {
+            page,
+            bounds,
+            text,
+            style,
+        })
+        .unwrap();
+}
+
+/// An invoice with a ruled table, made with the edits themselves.
+fn invoice() -> Session {
+    let mut s = Session::open(blank()).unwrap();
+    add(&mut s, 0, 230., 770., 140., "御請求書", Align::Center);
+    let rows = [
+        ["品目", "数量", "単価", "金額"],
+        ["設計", "2", "50,000", "100,000"],
+        ["保守", "1", "20,000", "20,000"],
+        ["合計", "", "", "120,000"],
+    ];
+    let columns = [60., 240., 320., 420., 535.];
+    for (r, row) in rows.iter().enumerate() {
+        let y = 660. - 24. * r as f32;
+        for (c, text) in row.iter().enumerate() {
+            let (x, w) = (columns[c], columns[c + 1] - columns[c]);
+            let shape = Shape::Rect([[x, y], [w, 24.]]);
+            s.apply(Edit::Draw {
+                page: 0,
+                shape,
+                ink: ink(0.7),
+            })
+            .unwrap();
+            if !text.is_empty() {
+                let align = if c == 0 { Align::Left } else { Align::Right };
+                add(&mut s, 0, x + 4., y + 5., w - 8., text, align);
+            }
+        }
+    }
+    s
+}
+
+fn blank() -> Vec<u8> {
+    objects_to_pdf(&[
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>",
+    ])
+}
+
+fn objects_to_pdf(objects: &[&str]) -> Vec<u8> {
+    let count = objects.len() + 1;
+    let mut out = String::from("%PDF-1.7\n");
+    let mut xref = format!("xref\n0 {count}\n0000000000 65535 f \n");
+    for (i, object) in objects.iter().enumerate() {
+        xref += &format!("{:010} 00000 n \n", out.len());
+        out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let at = out.len();
+    out += &format!("{xref}trailer<</Size {count}/Root 1 0 R>>\nstartxref\n{at}\n%%EOF");
+    out.into_bytes()
+}
+
+fn text(session: &Session, page: usize) -> String {
+    session.view().index().unwrap().texts[page].clone()
+}
+
+fn run(session: &Session, page: usize, text: &str) -> TextRun {
+    let mut runs = session.runs(page).unwrap().into_iter();
+    runs.find(|run| run.text.contains(text)).unwrap()
+}
+
+const TERMS: &str = "本契約は、甲及び乙が相互に協力し、「秘密情報」（以下「本情報」という。）の取扱いについて定めるものとする。乙は、甲の事前の書面による承諾を得ることなく、本情報を第三者に開示してはならない。";
+
+#[test]
+fn a_table_is_exported_with_its_cells() {
+    let session = invoice();
+    let markdown = session.view().export(Format::Markdown).unwrap();
+    let markdown = String::from_utf8(markdown).unwrap();
+    assert!(
+        markdown.contains("| 設計 | 2 | 50,000 | 100,000 |"),
+        "{markdown}"
+    );
+    for format in [Format::Word, Format::Excel] {
+        assert!(session.view().export(format).unwrap().starts_with(b"PK"));
+    }
+    let empty = Session::open(blank()).unwrap();
+    assert!(empty.view().export(Format::Word).is_err());
+}
+
+#[test]
+fn a_table_cell_is_rewritten_between_its_rules() {
+    let mut s = invoice();
+    let old = run(&s, 0, "100,000");
+    let cell = [[424., old.bounds[0][1]], [107., old.bounds[1][1]]];
+    let color = s.ink(0, old.bounds).unwrap();
+    assert_eq!(color, [0.; 3]);
+    let style = Style {
+        font: Font::like(&old.font),
+        size: old.size,
+        color,
+        align: Align::Right,
+        vertical: false,
+    };
+    s.apply(Edit::Rewrite {
+        page: 0,
+        areas: vec![cell],
+        text: "1,500,000".into(),
+        style,
+    })
+    .unwrap();
+    let new = run(&s, 0, "1,500,000");
+    let right = |b: Bounds| b[0][0] + b[1][0];
+    assert!(
+        (right(new.bounds) - right(old.bounds)).abs() < 1.,
+        "stays aligned"
+    );
+    assert!(!text(&s, 0).contains("100,000\n20"), "{}", text(&s, 0));
+    let markdown = String::from_utf8(s.view().export(Format::Markdown).unwrap()).unwrap();
+    assert!(
+        markdown.contains("| 設計 | 2 | 50,000 | 1,500,000 |"),
+        "{markdown}"
+    );
+
+    // A line with blank paper to its right may grow past its box.
+    let title = run(&s, 0, "請求書");
+    let longer = "請求書（二〇二六年十二月分）";
+    s.apply(Edit::Rewrite {
+        page: 0,
+        areas: vec![title.bounds],
+        text: longer.into(),
+        style: Style {
+            size: title.size,
+            ..Style::default()
+        },
+    })
+    .unwrap();
+    let new = run(&s, 0, longer);
+    assert!(new.bounds[1][0] > title.bounds[1][0] * 2.);
+    assert!(
+        (new.bounds[0][1] - title.bounds[0][1]).abs() < 0.5,
+        "keeps its baseline"
+    );
+
+    // Too long for the cell: nothing changes.
+    let before = s.file().clone();
+    let long = Edit::Rewrite {
+        page: 0,
+        areas: vec![cell],
+        text: "1,500,000,000,000,000,000,000".into(),
+        style: Style::default(),
+    };
+    assert!(s.apply(long).is_err());
+    assert_eq!(*s.file(), before);
+}
+
+#[test]
+fn a_japanese_paragraph_is_broken_again_by_the_rules_of_the_language() {
+    let mut s = Session::open(blank()).unwrap();
+    let style = Style {
+        size: 11.,
+        font: Font::Mincho,
+        color: [0.1, 0.2, 0.6],
+        ..Style::default()
+    };
+    let bounds = [[60., 600.], [300., 100.]];
+    s.apply(Edit::AddText {
+        page: 0,
+        bounds,
+        text: TERMS.into(),
+        style: style.clone(),
+    })
+    .unwrap();
+    let (lines, found) = s.paragraphs(0).unwrap().remove(0);
+    assert_eq!(found, TERMS, "lines are joined without spaces");
+
+    let longer = found.replace(
+        "協力し、",
+        "協力し、誠意をもって協議のうえ、必要に応じて書面を取り交わし、",
+    );
+    s.apply(Edit::SetParagraph {
+        page: 0,
+        lines: lines.clone(),
+        text: longer.clone(),
+    })
+    .unwrap();
+    let mut found = s.paragraphs(0).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (more, found) = found.remove(0);
+    assert_eq!(found, longer);
+    assert!(more.len() > lines.len());
+    for line in text(&s, 0).lines() {
+        assert!(!line.starts_with(['、', '。', '」', '）', 'っ']), "{line}");
+        assert!(!line.ends_with(['「', '（']), "{line}");
+    }
+    let runs = s.runs(0).unwrap();
+    let fonts: Vec<_> = runs
+        .iter()
+        .filter(|r| !r.text.is_empty())
+        .map(|r| &r.font)
+        .collect();
+    assert!(fonts.iter().all(|font| font.contains("Min")), "{fonts:?}");
+    let color = s.ink(0, more[more.len() - 1]).unwrap();
+    assert!(
+        color[2] > color[0] + 0.3,
+        "added lines take the color: {color:?}"
+    );
+
+    // Shorter again: no line is left behind.
+    s.apply(Edit::SetParagraph {
+        page: 0,
+        lines: more,
+        text: "本契約は終了した。".into(),
+    })
+    .unwrap();
+    assert_eq!(text(&s, 0), "本契約は終了した。");
+
+    // With something right below, a paragraph may not grow over it.
+    let mut s = Session::open(blank()).unwrap();
+    let body = Edit::AddText {
+        page: 0,
+        bounds,
+        text: TERMS.into(),
+        style,
+    };
+    s.apply(body).unwrap();
+    let (lines, _) = s.paragraphs(0).unwrap().remove(0);
+    let bottom = lines.last().unwrap()[0][1];
+    let shape = Shape::Rect([[60., bottom - 30.], [200., 20.]]);
+    s.apply(Edit::Draw {
+        page: 0,
+        shape,
+        ink: ink(1.),
+    })
+    .unwrap();
+    let grown = Edit::SetParagraph {
+        page: 0,
+        lines,
+        text: longer,
+    };
+    let error = s.apply(grown).unwrap_err().to_string();
+    assert!(error.contains("余白"), "{error}");
+}
+
+#[test]
+fn vertical_text_is_set_found_and_changed_as_columns() {
+    let mut s = Session::open(blank()).unwrap();
+    let style = Style {
+        size: 12.,
+        font: Font::Mincho,
+        vertical: true,
+        ..Style::default()
+    };
+    let bounds = [[440., 520.], [100., 260.]];
+    s.apply(Edit::AddText {
+        page: 0,
+        bounds,
+        text: TERMS.into(),
+        style: style.clone(),
+    })
+    .unwrap();
+    let index = s.view().index().unwrap();
+    let lines = &index.lines[0];
+    let joined: String = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(joined, TERMS);
+    assert!(lines.len() < 6 && lines.iter().all(|l| l.bounds[1][1] > l.bounds[1][0]));
+    assert!(
+        lines
+            .windows(2)
+            .all(|w| w[0].bounds[0][0] > w[1].bounds[0][0]),
+        "right to left"
+    );
+
+    let areas: Vec<_> = lines.iter().map(|line| line.bounds).collect();
+    let changed = TERMS.replace("書面", "電子メール");
+    let shorter = changed.replace("相互に", "");
+    s.apply(Edit::Rewrite {
+        page: 0,
+        areas,
+        text: shorter.clone(),
+        style,
+    })
+    .unwrap();
+    let joined = text(&s, 0).replace('\n', "");
+    assert_eq!(joined, shorter);
+}
+
+#[test]
+fn words_in_a_scan_are_replaced_in_the_picture_itself() {
+    let source = invoice();
+    let picture = source.view().page_image(0).unwrap();
+    let mut s = Session::open(blank()).unwrap();
+    let full = [[0., 0.], [595., 842.]];
+    s.apply(Edit::AddImage {
+        page: 0,
+        bounds: full,
+        image: picture.into(),
+    })
+    .unwrap();
+    assert_eq!(text(&s, 0), "");
+    let lines: Vec<Line> = source.view().index().unwrap().lines[0].clone();
+    s.apply(Edit::TextLayer { page: 0, lines }).unwrap();
+    assert!(text(&s, 0).contains("100,000"));
+
+    let index = s.view().index().unwrap();
+    let old = index.lines[0]
+        .iter()
+        .find(|l| l.text == "100,000")
+        .unwrap()
+        .bounds;
+    let area = [[424., old[0][1] - 1.], [109., 14.]];
+    let style = Style {
+        size: 11.,
+        align: Align::Right,
+        ..Style::default()
+    };
+    s.apply(Edit::Rewrite {
+        page: 0,
+        areas: vec![area],
+        text: "150,000".into(),
+        style,
+    })
+    .unwrap();
+    let now = text(&s, 0);
+    assert!(
+        now.contains("150,000") && !now.contains("\n100,000"),
+        "{now}"
+    );
+    // Without the new words the picture itself is blank there.
+    let index = s
+        .runs(0)
+        .unwrap()
+        .iter()
+        .find(|r| r.text == "150,000")
+        .unwrap()
+        .index;
+    let gone = Edit::SetText {
+        page: 0,
+        run: index,
+        text: String::new(),
+    };
+    s.apply(gone).unwrap();
+    assert_eq!(s.ink(0, area).unwrap(), [1.; 3]);
+}
+
+#[test]
+fn pictures_shapes_and_marks() {
+    let mut s = invoice();
+    let picture: Blob = invoice().view().thumbnail(0, 80.).unwrap().into();
+    let bounds = [[60., 200.], [60., 84.]];
+    s.apply(Edit::AddImage {
+        page: 0,
+        bounds,
+        image: picture.clone(),
+    })
+    .unwrap();
+    let near =
+        |a: Bounds, b: Bounds| (0..2).all(|i| (0..2).all(|j| (a[i][j] - b[i][j]).abs() < 0.5));
+    let placed = s.images(0).unwrap();
+    assert!(placed.len() == 1 && near(placed[0].bounds, bounds));
+    let moved = [[300., 100.], [120., 168.]];
+    let index = placed[0].index;
+    s.apply(Edit::MoveImage {
+        page: 0,
+        index,
+        bounds: moved,
+    })
+    .unwrap();
+    assert!(near(s.images(0).unwrap()[0].bounds, moved));
+    s.apply(Edit::ReplaceImage {
+        page: 0,
+        index,
+        image: picture,
+    })
+    .unwrap();
+    s.apply(Edit::RemoveImage { page: 0, index }).unwrap();
+    assert!(s.images(0).unwrap().is_empty());
+
+    let title = run(&s, 0, "御請求書").bounds;
+    let mark = Mark::Highlight(vec![title]);
+    s.apply(Edit::mark(0, mark, [1., 0.9, 0.], "宛名を確認"))
+        .unwrap();
+    s.apply(Edit::mark(
+        0,
+        Mark::Note([500., 800.]),
+        [1., 0.8, 0.],
+        "メモ",
+    ))
+    .unwrap();
+    let from = [100., 400.];
+    let arrow = Mark::Arrow {
+        from,
+        to: [200., 450.],
+    };
+    s.apply(Edit::mark(0, arrow, [1., 0., 0.], "")).unwrap();
+    let notes = s.notes(0).unwrap();
+    let texts: Vec<_> = notes.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(texts, ["宛名を確認", "メモ", ""]);
+    s.apply(Edit::RemoveMark { page: 0, index: 1 }).unwrap();
+    assert_eq!(s.notes(0).unwrap().len(), 2);
+
+    // Taking out marked text would take the mark along, so it is refused.
+    let edit = Edit::Rewrite {
+        page: 0,
+        areas: vec![title],
+        text: "請求書".into(),
+        style: Style::default(),
+    };
+    assert!(s.apply(edit).unwrap_err().to_string().contains("注釈"));
+
+    let outside = Edit::Draw {
+        page: 0,
+        shape: Shape::Rect([[500., 100.], [200., 20.]]),
+        ink: ink(1.),
+    };
+    assert!(s.apply(outside).is_err());
+}
+
+#[test]
+fn pages_and_contents_share_a_history_that_can_be_repeated_from_a_file() {
+    let mut s = invoice();
+    let start = s.edits().count();
+    let edits = [
+        Edit::InsertPdf {
+            at: 1,
+            file: blank().into(),
+        },
+        Edit::InsertBlank {
+            at: 0,
+            size: [420., 595.],
+        },
+        Edit::Rotate {
+            page: 1,
+            degrees: 90,
+        },
+        // Coordinates follow the page as shown, here lying on its side.
+        Edit::AddText {
+            page: 1,
+            bounds: [[600., 40.], [200., 20.]],
+            text: "回転したページ".into(),
+            style: Style::default(),
+        },
+        Edit::ReplaceAll {
+            find: "保守".into(),
+            with: "運用".into(),
+        },
+        Edit::Crop {
+            page: 1,
+            bounds: [[0., 0.], [842., 400.]],
+        },
+        Edit::Arrange(vec![1, 1, 0, 2]),
+        Edit::HeaderFooter {
+            text: "{page} / {pages} ページ".into(),
+            footer: true,
+            align: Align::Center,
+            size: 9.,
+            skip_first: true,
+        },
+        Edit::Seal {
+            page: 2,
+            center: [300., 300.],
+            diameter: 50.,
+            name: "山田".into(),
+        },
+        Edit::mark(3, Mark::Note([100., 700.]), [1., 0.8, 0.], "確認"),
+    ];
+    for edit in edits.clone() {
+        s.apply(edit.clone())
+            .unwrap_or_else(|e| panic!("{edit:?}: {e:#}"));
+    }
+    assert_eq!(
+        s.view().sizes(),
+        [[842., 400.], [842., 400.], [420., 595.], [595., 842.]]
+    );
+    let origins: Vec<_> = s.pages().iter().map(|place| place.origin).collect();
+    assert_eq!(origins, [Some(0), Some(0), None, None]);
+    assert!(text(&s, 0).contains("回転したページ"));
+    assert!(!text(&s, 0).contains("ページ\n1 / 4") && text(&s, 3).contains("4 / 4 ページ"));
+
+    let shown = |s: &Session| -> Vec<_> {
+        let pages = 0..s.view().sizes().len();
+        pages
+            .map(|page| s.view().page_image(page).unwrap())
+            .collect()
+    };
+    let end = shown(&s);
+    for _ in &edits {
+        assert!(s.undo().unwrap());
+    }
+    assert_eq!(s.edits().count(), start);
+    assert_eq!(shown(&s), shown(&invoice()));
+    for _ in &edits {
+        assert!(s.redo().unwrap());
+    }
+    assert!(!s.redo().unwrap());
+    assert_eq!(shown(&s), end);
+
+    let record = serde_json::to_string(&s.edits().collect::<Vec<_>>()).unwrap();
+    let repeated = Session::restore(blank(), serde_json::from_str(&record).unwrap()).unwrap();
+    assert_eq!(shown(&repeated), end);
+}
+
+#[test]
+fn form_fields_are_filled_in_and_fixed() {
+    let form = objects_to_pdf(&[
+        "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R 5 0 R 6 0 R]/DR<</Font<</Helv 7 0 R>>>>/DA(/Helv 12 Tf 0 g)>>>>",
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Annots[4 0 R 5 0 R 6 0 R]>>",
+        "<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/F 4/P 3 0 R/Rect[60 700 260 720]/DA(/Helv 12 Tf 0 g)>>",
+        "<</Type/Annot/Subtype/Widget/FT/Btn/T(agree)/F 4/P 3 0 R/Rect[60 660 76 676]/AS/Off/AP<</N<</Yes 8 0 R/Off 9 0 R>>>>>>",
+        "<</Type/Annot/Subtype/Widget/FT/Ch/Ff 131072/T(plan)/F 4/P 3 0 R/Rect[60 620 200 640]/Opt[[(a)(Basic)][(b)(Full)]]/DA(/Helv 12 Tf 0 g)>>",
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        "<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Length 27>>stream\n0 g 5 5 6 6 re f            \nendstream",
+        "<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Length 0>>stream\n\nendstream",
+    ]);
+    let mut s = Session::open(form).unwrap();
+    let names: Vec<_> = s.fields().into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["name", "agree", "plan"]);
+    let set = |name: &str, value| Edit::SetField {
+        name: name.into(),
+        value,
+    };
+    s.apply(set("name", FieldValue::Text("山田 花子".into())))
+        .unwrap();
+    s.apply(set("agree", FieldValue::Checked(true))).unwrap();
+    s.apply(set("plan", FieldValue::Choice("Full".into())))
+        .unwrap();
+    let values: Vec<_> = s.fields().into_iter().map(|f| f.value).collect();
+    assert_eq!(values, ["山田 花子", "Yes", "Full"]);
+    assert_ne!(s.ink(0, [[62., 662.], [12., 12.]]).unwrap(), [1.; 3]);
+    assert!(
+        s.apply(set("plan", FieldValue::Choice("None".into())))
+            .is_err()
+    );
+    assert!(s.apply(set("name", FieldValue::Checked(true))).is_err());
+    s.apply(Edit::FlattenForm).unwrap();
+    assert!(s.fields().is_empty());
+    assert!(
+        text(&s, 0).replace(' ', "").contains("山田花子"),
+        "{}",
+        text(&s, 0)
+    );
+}

@@ -10,8 +10,10 @@ edition = "2024"
 [dependencies]
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
 anyhow = "1"
+folium-check = { path = "crates/folium-check" }
 folium-edit = { path = "crates/folium-edit" }
 folium = { path = "crates/folium" }
+folium-paths = { path = "crates/folium-paths" }
 
 [dev-dependencies]
 tenkei = "=0.1.0"

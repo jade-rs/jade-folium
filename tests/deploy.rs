@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Command};
 

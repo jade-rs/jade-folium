@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::{
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -36,7 +36,7 @@ pub struct Ocr {
 impl Default for Ocr {
     fn default() -> Self {
         if option_env!("FOLIUM_DISTRIBUTION").is_some() {
-            return Self::new("/Library/Application Support/Folium/ocr/runtime");
+            return Self::new(folium_paths::shared().join("ocr/runtime"));
         }
         Self::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ocr/runtime"))
     }
@@ -72,9 +72,8 @@ impl Ocr {
         // The OCR result is in the trace. Avoid waiting on pipe EOF from
         // descendants or blocking on a full stderr buffer during inference.
         let mut errors = tempfile::tempfile()?;
-        let child = Command::new(runtime.join("release/ndlocr-lite-rs"))
+        let child = folium_paths::isolated(runtime.join("release/ndlocr-lite-rs"))
             .current_dir(runtime)
-            .env_clear()
             .args(["recognize-page", "--model-set", "v2", "--image"])
             .arg(page.path())
             // Structural rules merge or remove lines after NDLOCR records their boxes.
@@ -179,10 +178,11 @@ fn reading_order_keeps_each_line_with_its_pdf_bounds() {
     assert!(mismatched.lines(size).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn expired_page_is_reaped_before_next_page() -> Result<()> {
     let ocr = Ocr::new(".").with_timeout(Duration::from_millis(50));
-    let child = Command::new("/bin/sleep").arg("10").spawn()?;
+    let child = std::process::Command::new("/bin/sleep").arg("10").spawn()?;
     let pid = child.id();
     let err = wait_for_page(child, ocr.timeout).unwrap_err();
     assert!(err.to_string().contains("制限時間"));
@@ -191,7 +191,7 @@ fn expired_page_is_reaped_before_next_page() -> Result<()> {
     let error = std::io::Error::last_os_error();
     assert_eq!(result, -1);
     assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
-    let next = Command::new("/usr/bin/true").spawn()?;
+    let next = std::process::Command::new("/usr/bin/true").spawn()?;
     assert!(wait_for_page(next, Duration::from_secs(5))?.success());
     Ok(())
 }

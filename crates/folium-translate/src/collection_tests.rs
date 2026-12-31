@@ -1,5 +1,11 @@
-use super::*;
-use std::{os::fd::OwnedFd, process::ChildStdout, sync::mpsc, thread};
+use super::{pipe::collect, *};
+use std::{
+    io,
+    os::fd::OwnedFd,
+    process::{Child, ChildStdout, Command, Stdio},
+    sync::mpsc,
+    thread,
+};
 
 fn spawn(command: &str) -> Result<Child> {
     Ok(Command::new("/bin/sh")
