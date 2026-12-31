@@ -57,19 +57,28 @@ async function open(file) {
     doc = { name: file.name, sizes, lines, areas: [], urls: [] };
     $("name").textContent = file.name;
     $("welcome").hidden = true;
-    $("pages").hidden = $("panel").hidden = false;
+    $("open").hidden = $("pages").hidden = $("panel").hidden = false;
+    $("panel").scrollTop = 0;
+    draw(false);
     $("summary").textContent = "検査しています";
-    $("summary").className = $("limits").textContent = "";
+    $("summary").className = "busy";
+    $("limits").textContent = "";
     $("findings").replaceChildren();
+    $("cover").hidden = true;
     layPages();
     countAreas();
-    status("検査しています");
+    status();
     const audit = await call("audit");
     if (turn !== opening) return;
     showAudit(audit);
     status();
   } catch (error) {
-    if (turn === opening) status(error.message);
+    if (turn !== opening) return;
+    status(error.message);
+    if ($("summary").className === "busy") {
+      $("summary").textContent = "検査できませんでした";
+      $("summary").className = "found";
+    }
   }
 }
 
@@ -118,7 +127,7 @@ function showAudit({ findings, image_only_pages, undrawn_font_pages }) {
   $("summary").textContent = findings.length
     ? `確認が必要な項目が ${findings.length} 件あります`
     : "隠れた文字は見つかりませんでした";
-  $("summary").className = findings.length ? "found" : "";
+  $("summary").className = findings.length ? "found" : "clear";
   const list = (pages) => pages.map((page) => page + 1).join("、");
   $("limits").textContent = [
     image_only_pages.length && `${list(image_only_pages)} ページ目は画像だけです。画像の中の文字は検査していません。`,
@@ -137,7 +146,9 @@ function showAudit({ findings, image_only_pages, undrawn_font_pages }) {
       $("pages").children[page].append(mark);
       entry.onclick = () => {
         document.querySelector(".leak.current")?.classList.remove("current");
+        $("findings").querySelector("[aria-current]")?.removeAttribute("aria-current");
         mark.classList.add("current");
+        entry.setAttribute("aria-current", "true");
         mark.scrollIntoView({ block: "center" });
       };
     }
@@ -145,11 +156,24 @@ function showAudit({ findings, image_only_pages, undrawn_font_pages }) {
     item.append(entry);
     return item;
   }));
+  const found = findings.filter(({ bounds }) => bounds);
+  $("cover").hidden = found.length === 0;
+  $("cover").textContent = `ページ上の ${found.length} か所をすべて消す範囲にする`;
+  $("cover").onclick = () => addAreas(found);
+}
+
+// Skips what is already chosen and returns how many were added.
+function addAreas(items) {
+  const key = ({ page, bounds }) => JSON.stringify([page, bounds]);
+  const taken = new Set(doc.areas.map(key));
+  const fresh = items.filter((item) => !taken.has(key(item)));
+  for (const { page, bounds } of fresh) addArea(page, bounds);
+  return fresh.length;
 }
 
 function countAreas() {
   const count = doc.areas.length;
-  $("count").textContent = count ? `${count} か所を選択中` : "";
+  $("count").textContent = count ? `${count} か所を選択中` : "まだ選んでいません";
   $("save").disabled = count === 0;
 }
 
@@ -170,7 +194,16 @@ function addArea(page, bounds) {
   countAreas();
 }
 
+// A finger scrolls the page unless this is on.
+function draw(on) {
+  $("pages").classList.toggle("drawing", on);
+  $("draw").setAttribute("aria-pressed", on);
+  $("draw").textContent = on ? "囲むのをやめてスクロールする" : "指で囲む";
+}
+$("draw").onclick = () => draw(!$("pages").classList.contains("drawing"));
+
 $("pages").onpointerdown = (event) => {
+  if (event.pointerType === "touch" && !$("pages").classList.contains("drawing")) return;
   const target = event.target.closest(".page");
   if (!target || event.button !== 0 || event.target.closest(".area")) return;
   const page = Number(target.dataset.page);
@@ -204,17 +237,10 @@ $("search").onsubmit = (event) => {
   event.preventDefault();
   const query = $("query").value.trim().normalize("NFKC").toLowerCase();
   if (!query) return;
-  const taken = new Set(doc.areas.map((area) => JSON.stringify([area.page, area.bounds])));
-  let added = 0;
-  doc.lines.forEach((lines, page) => {
-    for (const { text, bounds } of lines) {
-      if (!text.normalize("NFKC").toLowerCase().includes(query)) continue;
-      if (taken.has(JSON.stringify([page, bounds]))) continue;
-      addArea(page, bounds);
-      added++;
-    }
-  });
-  status(added ? `${added} 行を追加しました` : "追加する行は見つかりませんでした");
+  const added = addAreas(doc.lines.flatMap((lines, page) => lines
+    .filter(({ text }) => text.normalize("NFKC").toLowerCase().includes(query))
+    .map(({ bounds }) => ({ page, bounds }))));
+  status(added ? `${added} 行を選びました` : "その語句を含む行は、ほかに見つかりませんでした");
 };
 
 $("save").onclick = async () => {
@@ -235,10 +261,12 @@ $("save").onclick = async () => {
   countAreas();
 };
 
-$("file").onchange = ({ target }) => {
-  if (target.files[0]) open(target.files[0]);
-  target.value = "";
-};
+for (const input of document.querySelectorAll("input[type=file]")) {
+  input.onchange = () => {
+    if (input.files[0]) open(input.files[0]);
+    input.value = "";
+  };
+}
 ondragover = (event) => {
   event.preventDefault();
   document.body.classList.add("dropping");
