@@ -148,6 +148,33 @@ fn audit_finds_what_a_black_box_leaves_behind() {
 }
 
 #[test]
+fn audit_tells_text_under_a_picture_from_text_on_it() {
+    // Four gray squares, as a coarse mosaic.
+    let mosaic = "q 160 0 0 30 50 590 cm BI /W 4 /H 2 /CS /G /BPC 8 /F /AHx ID \
+                  40A060C0B050D070> EI Q\n";
+    let found = |content: String, page: &str| -> Vec<(Leak, String, bool)> {
+        let doc = Pdf::open(pdf(&[(page, &content)], &[], "")).unwrap();
+        let findings = doc.audit().unwrap().findings.into_iter();
+        findings
+            .map(|f| (f.kind, f.text, f.bounds.is_some()))
+            .collect()
+    };
+    let name = text(60, 600, "Hanako");
+    assert_eq!(
+        found(format!("{name}{mosaic}"), A4),
+        [(Leak::CoveredText, "Hanako".to_owned(), true)]
+    );
+    assert_eq!(found(format!("{mosaic}{name}"), A4), []);
+    // Cropping a page leaves what it cuts off in the file.
+    let cropped = format!("{A4}/CropBox[0 700 595 842]");
+    let both = format!("{}{name}", text(60, 760, "Agreement"));
+    assert_eq!(
+        found(both, &cropped),
+        [(Leak::InvisibleText, "Hanako".to_owned(), false)]
+    );
+}
+
+#[test]
 fn recognized_lines_become_searchable_without_changing_the_page() {
     let drawn = "0.5 g 60 700 200 20 re f 500 400 20 200 re f";
     let doc = Pdf::open(pdf(&[(A4, drawn), (A4, drawn)], &[], "")).unwrap();

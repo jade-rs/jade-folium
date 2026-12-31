@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const LIMIT = 50 * 1024 * 1024;
 const KINDS = {
-  covered_text: "黒い範囲の下の文字",
+  covered_text: "覆われた文字",
   invisible_text: "見えない文字",
   annotation: "注釈・フォーム",
   property: "文書のプロパティ",

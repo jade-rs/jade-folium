@@ -138,3 +138,91 @@ fn look_alikes_are_corrected_only_where_their_neighbors_decide() {
         assert_eq!(result, corrected);
     }
 }
+
+fn kinds(rows: &[&[(f32, &str)]]) -> Vec<Kind> {
+    amounts(&page(rows)).into_iter().map(|f| f.kind).collect()
+}
+
+const HEAD: &[(f32, &str)] = &[
+    (50., "品名"),
+    (200., "数量"),
+    (300., "単価（税抜）"),
+    (400., "金額（税抜）"),
+];
+
+#[test]
+fn quantities_may_have_units_and_fractions() {
+    let row = |amount: &'static str| {
+        let item = [
+            (50., "作業"),
+            (200., "1.5人日"),
+            (300., "8,000"),
+            (400., amount),
+        ];
+        kinds(&[HEAD, &item])
+    };
+    assert_eq!(row("12,000"), []);
+    assert_eq!(row("12,500"), [Kind::Row]);
+}
+
+#[test]
+fn rows_between_the_subtotal_and_the_total_are_counted() {
+    let bill = |total: &'static str| {
+        kinds(&[
+            HEAD,
+            &[
+                (50., "設計"),
+                (200., "1"),
+                (300., "100,000"),
+                (400., "100,000"),
+            ],
+            &[(200., "小"), (240., "計"), (400., "100,000")],
+            &[(200., "消費税（10%）"), (400., "10,000")],
+            &[(200., "源泉徴収税額"), (400., "▲10,210")],
+            &[(200., "今回ご請求額"), (400., total)],
+        ])
+    };
+    assert_eq!(bill("99,790"), []);
+    assert_eq!(bill("99,970"), [Kind::Total]);
+}
+
+#[test]
+fn items_named_like_a_total_are_items() {
+    let items = [
+        HEAD,
+        &[
+            (50., "合計器"),
+            (200., "2"),
+            (300., "5,000"),
+            (400., "10,000"),
+        ],
+        &[(50., "合計"), (400., "10,000")],
+    ];
+    assert_eq!(kinds(&items), []);
+}
+
+#[test]
+fn a_table_may_continue_on_the_next_page() {
+    let mut pages = page(&[
+        HEAD,
+        &[
+            (50., "鋼板"),
+            (200., "10"),
+            (300., "3,000"),
+            (400., "30,000"),
+        ],
+        &[(50., "次頁へ繰越"), (400., "30,000")],
+    ]);
+    pages.extend(page(&[
+        HEAD,
+        &[(50., "前頁より繰越"), (400., "30,000")],
+        &[
+            (50., "鋼管"),
+            (200., "5"),
+            (300., "2,000"),
+            (400., "10,000"),
+        ],
+        &[(50., "合計"), (400., "40,000")],
+    ]));
+    assert_eq!(amounts(&pages), []);
+}

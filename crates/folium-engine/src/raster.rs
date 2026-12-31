@@ -249,3 +249,30 @@ pub fn uniform(image: &Bitmap, bounds: Bounds, size: [f32; 2]) -> Option<[u8; 3]
         .all(|c| high[c] >= low[c] && high[c] - low[c] <= TOLERANCE)
         .then_some(low)
 }
+
+/// How alike the light and dark parts of an area are in two images of the same size, from -1 to
+/// 1. `None` if the area of the first has nothing drawn in it.
+pub fn likeness(a: &Bitmap, b: &Bitmap, bounds: Bounds, size: [f32; 2]) -> Option<f32> {
+    if (a.width, a.height) != (b.width, b.height) || uniform(a, bounds, size).is_some() {
+        return None;
+    }
+    let [left, top, right, bottom] = pixels(a, bounds, size);
+    let light = |image: &Bitmap| -> Vec<f32> {
+        let stride = image.width as usize * 4;
+        let rows = image.data.chunks_exact(stride).take(bottom).skip(top);
+        rows.flat_map(|row| row[left * 4..right * 4].as_chunks::<4>().0)
+            .map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32)
+            .collect()
+    };
+    let (a, b) = (light(a), light(b));
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    let (ma, mb) = (mean(&a), mean(&b));
+    let (mut ab, mut aa, mut bb) = (0., 0., 0.);
+    for (a, b) in a.iter().zip(&b) {
+        ab += (a - ma) * (b - mb);
+        aa += (a - ma).powi(2);
+        bb += (b - mb).powi(2);
+    }
+    // A flat second image shows nothing of the first.
+    Some(if bb == 0. { 0. } else { ab / (aa * bb).sqrt() })
+}

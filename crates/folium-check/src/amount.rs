@@ -16,10 +16,12 @@ pub fn parse_amount(text: &str) -> Option<i64> {
             break;
         };
     }
-    for suffix in ["-", "也", "円", "(税込)", "(税抜)"] {
-        rest = rest.strip_suffix(suffix).unwrap_or(rest);
+    while let Some(shorter) = ["-", "也", "円", "(税込)", "(税抜)"]
+        .iter()
+        .find_map(|suffix| rest.strip_suffix(suffix))
+    {
+        rest = shorter;
     }
-    let rest = rest.strip_suffix('円').unwrap_or(rest);
     let mut groups = rest.split(',');
     let first = groups.next()?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -123,139 +125,326 @@ fn center(line: &Line) -> f32 {
     line.bounds[0][0] + line.bounds[1][0] / 2.
 }
 
-/// A label and its amount, in one line or in the last amount to its right.
-fn labelled<'a>(row: &[&'a Line], labels: &[&str]) -> Option<(&'a Line, i64)> {
-    for (i, line) in row.iter().enumerate() {
-        let text = plain(&line.text);
-        let Some(label) = labels.iter().find(|label| text.starts_with(**label)) else {
-            continue;
-        };
-        let rest = text[label.len()..].trim_start_matches([':', '(', ')', '税', '込', '抜']);
-        if let Some(n) = parse_amount(rest) {
-            return Some((line, n));
-        }
-        return row[i + 1..]
-            .iter()
-            .rev()
-            .find_map(|line| parse_amount(&line.text).map(|n| (*line, n)));
+/// A quantity or a unit price in thousandths, whatever unit follows it: `1.5`, `2式`, `¥8,000`.
+fn measure(text: &str) -> Option<i64> {
+    let text = plain(text);
+    let (sign, text) = match text.strip_prefix(['-', '▲', '△', '−']) {
+        Some(rest) => (-1, rest),
+        None => (1, text.as_str()),
+    };
+    let text = text.trim_start_matches(['¥', '\\', '@']);
+    let end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, ',' | '.'));
+    let (number, unit) = text.split_at(end.unwrap_or(text.len()));
+    if unit.chars().count() > 4 || unit.contains(|c: char| c.is_ascii_digit() || c == '%') {
+        return None;
     }
-    None
+    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    if part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let part: i64 = format!("{part:0<3}").parse().ok()?;
+    let whole = parse_amount(whole)?.checked_mul(1000)?;
+    Some(sign * (whole + part))
 }
 
-const TOTALS: [&str; 7] = [
+/// The name of a column without its spaces, unit and tax note.
+fn column_name(text: &str) -> String {
+    let text = plain(text);
+    text.split('(').next().unwrap_or_default().to_owned()
+}
+
+#[derive(Clone, Copy)]
+struct Columns {
+    quantity: f32,
+    price: f32,
+    amount: f32,
+}
+
+impl Columns {
+    fn find(row: &[&Line]) -> Option<Self> {
+        let column = |names: &[&str]| {
+            row.iter()
+                .find(|line| names.contains(&column_name(&line.text).as_str()))
+                .map(|line| center(line))
+        };
+        Some(Self {
+            quantity: column(&["数量", "個数", "員数", "工数"])?,
+            price: column(&["単価"])?,
+            amount: column(&["金額", "価格", "小計"])?,
+        })
+    }
+
+    fn cell<'a>(&self, row: &[&'a Line], x: f32) -> Option<&'a Line> {
+        let gap = (self.price - self.quantity)
+            .abs()
+            .min((self.amount - self.price).abs());
+        row.iter()
+            .filter(|line| (center(line) - x).abs() <= gap * 0.6)
+            .min_by(|a, b| (center(a) - x).abs().total_cmp(&(center(b) - x).abs()))
+            .copied()
+    }
+}
+
+/// What a row under the items says.
+#[derive(Clone, Copy, PartialEq)]
+enum Label {
+    Subtotal,
+    Tax,
+    /// Repeats an amount that another row already holds, such as the base of one tax rate.
+    Note,
+    Total,
+}
+
+/// What a total is called at its end: `合計`, `御見積合計`, `今回ご請求額`.
+const TOTALS: [&str; 10] = [
+    "総額",
     "合計",
-    "総合計",
     "総計",
-    "ご請求金額",
-    "御請求金額",
+    "合計金額",
+    "合計額",
+    "税込金額",
     "請求金額",
-    "ご請求額",
+    "請求額",
+    "見積金額",
+    "見積額",
 ];
+
+impl Label {
+    /// The label a text is, once its amount and notes in parentheses are taken off.
+    fn of(text: &str) -> Option<Self> {
+        let name = text.split(['(', ':', '¥', '\\']).next().unwrap_or_default();
+        let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || ",-▲△円".contains(c));
+        let is = |labels: &[&str]| labels.iter().any(|label| name.ends_with(label));
+        if ["対象", "うち", "内消費税", "繰越"]
+            .iter()
+            .any(|note| text.contains(note))
+        {
+            Some(Self::Note)
+        } else if text.contains("消費税") && !text.contains("合計") {
+            Some(Self::Tax)
+        } else if is(&["小計", "税抜合計", "税抜金額"]) {
+            Some(Self::Subtotal)
+        } else if is(&TOTALS) {
+            Some(Self::Total)
+        } else {
+            None
+        }
+    }
+}
+
+/// The amounts a row names. An amount is in the line of its label or in the last of the amounts
+/// that follow it, so `合計 8 735,000` gives 735,000.
+fn labelled<'a>(row: &[&'a Line]) -> Vec<(Label, Option<(&'a Line, i64)>)> {
+    let mut out: Vec<(Label, Option<(&Line, i64)>)> = Vec::new();
+    // A label set wide, such as `小　　計`, is read as one line for each letter.
+    let mut letters = String::new();
+    for line in row {
+        let text = plain(&line.text);
+        if let Some(n) = parse_amount(&text) {
+            letters.clear();
+            if let Some((_, amount)) = out.last_mut() {
+                *amount = Some((line, n));
+            }
+            continue;
+        }
+        if text.chars().count() <= 2 {
+            letters.push_str(&text);
+        } else {
+            letters.clear();
+        }
+        if let Some(label) = Label::of(&text) {
+            let digits = text.rfind(|c: char| !c.is_ascii_digit() && !"¥\\,-▲△−円也".contains(c));
+            let bare = ["(税込)", "(税抜)"]
+                .iter()
+                .find_map(|note| text.strip_suffix(note))
+                .and_then(|text| text.find(['¥', '\\']).map(|at| &text[at..]));
+            let tail = digits.map_or("", |at| {
+                let after = at + text[at..].chars().next().map_or(0, char::len_utf8);
+                &text[after..]
+            });
+            let amount = parse_amount(tail).or_else(|| parse_amount(bare?));
+            out.push((label, amount.map(|n| (*line, n))));
+        } else if let Some(label) = Label::of(&letters) {
+            out.push((label, None));
+        }
+    }
+    out
+}
+
+/// One bill. Its items may run over several pages.
+#[derive(Default)]
+struct Bill<'a> {
+    columns: Option<Columns>,
+    /// Whether an item has been read.
+    listed: bool,
+    sum: i64,
+    /// The items since the last subtotal.
+    section: i64,
+    subtotals: Vec<i64>,
+    taxes: Vec<(usize, &'a Line, i64)>,
+    /// Shipping, discounts, withheld tax and whatever else is written among the totals.
+    others: Vec<i64>,
+    totals: Vec<(usize, &'a Line, i64)>,
+    /// The totals below the items have begun.
+    closing: bool,
+}
+
+impl<'a> Bill<'a> {
+    fn read(&mut self, page: usize, row: &[&'a Line], out: &mut Vec<Finding>) {
+        let labels = labelled(row);
+        if !labels.is_empty() {
+            for (label, amount) in labels {
+                let Some((line, n)) = amount else { continue };
+                self.closing |= self.listed && label != Label::Note;
+                match label {
+                    Label::Subtotal => {
+                        if self.listed && n != self.section && n != self.sum {
+                            out.push(finding(page, Kind::Sum, line, self.section));
+                        }
+                        self.section = 0;
+                        self.subtotals.push(n);
+                    }
+                    Label::Tax => self.taxes.push((page, line, n)),
+                    Label::Total => self.totals.push((page, line, n)),
+                    Label::Note => (),
+                }
+            }
+            return;
+        }
+        let Some(columns) = self.columns else { return };
+        let Some(line) = columns.cell(row, columns.amount) else {
+            return;
+        };
+        let Some(n) = parse_amount(&line.text) else {
+            return;
+        };
+        let part = |x| columns.cell(row, x).and_then(|line| measure(&line.text));
+        let product = part(columns.quantity)
+            .zip(part(columns.price))
+            .and_then(|(q, p)| q.checked_mul(p));
+        if self.closing && product.is_none() {
+            if row.len() > 1 {
+                self.others.push(n);
+            }
+            return;
+        }
+        if let Some(product) = product {
+            let low = product.div_euclid(1_000_000);
+            let high = low + i64::from(product.rem_euclid(1_000_000) > 0);
+            if !(low..=high).contains(&n) {
+                out.push(finding(page, Kind::Row, line, low));
+            }
+        }
+        self.listed = true;
+        self.sum += n;
+        self.section += n;
+    }
+
+    /// Every sum of the base and some of the other rows. Money withheld may be written without
+    /// a minus sign.
+    fn reachable(&self, base: i64) -> Vec<i64> {
+        let mut sums = vec![base];
+        for &n in &self.others {
+            sums.extend(sums.clone().iter().flat_map(|sum| [sum + n, sum - n.abs()]));
+        }
+        sums
+    }
+
+    fn finish(self, out: &mut Vec<Finding>) {
+        let base = match self.subtotals[..] {
+            [one] => one,
+            _ if self.listed => self.sum,
+            _ => return,
+        };
+        // More rows than a bill ends with: something else was read as its totals.
+        if self.others.len() > 6 {
+            return;
+        }
+        let mut tax = self.taxes.iter().map(|(_, _, n)| n).sum::<i64>();
+        // A total of the taxes beside the tax of each rate.
+        if self.taxes.len() > 2
+            && let Some((_, _, whole)) = self.taxes.iter().find(|(_, _, n)| 2 * n == tax)
+        {
+            tax = *whole;
+        }
+        let sums = self.reachable(base);
+        if let Some(&(page, line, _)) = self.taxes.first() {
+            // Any rounding of either rate, or of a mix of both, is accepted.
+            let fits = sums.iter().any(|sum| {
+                let (sum, tax) = (sum.abs(), tax.abs());
+                (sum * 8 / 100..=(sum * 10 + 99) / 100).contains(&tax)
+            });
+            if !fits {
+                out.push(finding(page, Kind::Tax, line, base / 10));
+            }
+        }
+        let with_tax = self.reachable(base + tax);
+        for &(page, line, n) in &self.totals {
+            // A total may leave the tax out if it is a line of its own.
+            if !sums.contains(&n) && !with_tax.contains(&n) {
+                let kind = if self.taxes.is_empty() && self.subtotals.is_empty() {
+                    Kind::Sum
+                } else {
+                    Kind::Total
+                };
+                out.push(finding(
+                    page,
+                    kind,
+                    line,
+                    base + tax + self.others.iter().sum::<i64>(),
+                ));
+            }
+        }
+    }
+}
+
+fn finding(page: usize, kind: Kind, line: &Line, expected: i64) -> Finding {
+    Finding {
+        page,
+        kind,
+        bounds: line.bounds,
+        found: line.text.clone(),
+        expected: yen(expected),
+    }
+}
 
 pub fn check(pages: &[Vec<Line>]) -> Vec<Finding> {
     let mut out = Vec::new();
+    let mut bill = Bill::default();
     for (page, lines) in pages.iter().enumerate() {
-        let rows = rows(lines);
-        let mut report = |kind, line: &Line, expected: i64| {
-            out.push(Finding {
-                page,
-                kind,
-                bounds: line.bounds,
-                found: line.text.clone(),
-                expected: yen(expected),
-            });
-        };
-
-        // The columns of the first table that names all three.
-        let header = rows.iter().enumerate().find_map(|(at, row)| {
-            let column = |names: &[&str]| {
-                row.iter()
-                    .find(|line| names.contains(&plain(&line.text).as_str()))
-                    .map(|line| center(line))
-            };
-            Some((
-                at,
-                column(&["数量"])?,
-                column(&["単価"])?,
-                column(&["金額", "価格", "小計"])?,
-            ))
-        });
-        let subtotal = rows
-            .iter()
-            .find_map(|row| labelled(row, &["小計", "税抜合計", "税抜金額"]));
-        let tax = rows
-            .iter()
-            .find_map(|row| labelled(row, &["消費税額", "消費税等", "消費税"]));
-        let totals: Vec<_> = rows
-            .iter()
-            .filter_map(|row| labelled(row, &TOTALS))
-            .collect();
-
-        let mut sum = None;
-        if let Some((at, quantity, price, amount)) = header {
-            let reach = (price - quantity).abs().min((amount - price).abs()) * 0.6;
-            for row in &rows[at + 1..] {
-                if labelled(row, &["小計", "税抜", "消費税"]).is_some()
-                    || labelled(row, &TOTALS).is_some()
-                {
-                    break;
+        if bill.closing {
+            std::mem::take(&mut bill).finish(&mut out);
+        }
+        let mut totals = Vec::new();
+        for row in rows(lines) {
+            if let Some(columns) = Columns::find(&row) {
+                if bill.closing {
+                    std::mem::take(&mut bill).finish(&mut out);
                 }
-                let cell = |x: f32| {
-                    row.iter()
-                        .filter(|line| (center(line) - x).abs() <= reach)
-                        .min_by(|a, b| (center(a) - x).abs().total_cmp(&(center(b) - x).abs()))
-                        .and_then(|line| parse_amount(&line.text).map(|n| (*line, n)))
-                };
-                let Some((line, n)) = cell(amount) else {
-                    continue;
-                };
-                *sum.get_or_insert(0) += n;
-                if let (Some((_, q)), Some((_, p))) = (cell(quantity), cell(price))
-                    && q.checked_mul(p) != Some(n)
-                {
-                    report(Kind::Row, line, q.saturating_mul(p));
-                }
+                bill.columns = Some(columns);
+                continue;
             }
+            bill.read(page, &row, &mut out);
+            totals.extend(
+                labelled(&row)
+                    .into_iter()
+                    .filter(|(label, _)| *label == Label::Total)
+                    .filter_map(|(_, amount)| Some(amount?.1)),
+            );
         }
-
-        if let (Some(sum), Some((line, n))) = (sum, subtotal)
-            && sum != n
-        {
-            report(Kind::Sum, line, sum);
-        }
-        let base = subtotal.map(|(_, n)| n).or(sum);
-        if let (Some(base), Some((line, n))) = (base, tax) {
-            // Any rounding of either rate, or of a mix of both, is accepted.
-            let (low, high) = (base * 8 / 100, (base * 10 + 99) / 100);
-            if !(low..=high).contains(&n) {
-                report(Kind::Tax, line, base / 10);
-            }
-        }
-        if let Some(base) = base {
-            for &(line, n) in &totals {
-                let with_tax = base + tax.map_or(0, |(_, n)| n);
-                // A total may leave the tax out if it is a line of its own.
-                if n != with_tax && n != base {
-                    let kind = if tax.is_some() || subtotal.is_some() {
-                        Kind::Total
-                    } else {
-                        Kind::Sum
-                    };
-                    report(kind, line, with_tax);
-                }
-            }
-        }
-        if let Some(&(_, total)) = totals.first() {
+        if let Some(&total) = totals.first() {
             for line in lines {
                 let text = plain(&line.text);
                 if let Some(at) = text.find('金')
+                    && (at == 0 || text.contains('也'))
                     && let Some(n) = kanji_amount(&text[at..])
-                    && totals.iter().all(|(_, other)| *other != n)
+                    && !totals.contains(&n)
                 {
-                    report(Kind::Kanji, line, total);
+                    out.push(finding(page, Kind::Kanji, line, total));
                 }
             }
         }
     }
+    bill.finish(&mut out);
     out
 }
