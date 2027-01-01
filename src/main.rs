@@ -3,7 +3,7 @@ use workspace::{Comparison, Jobs, View, Work};
 mod icons;
 mod search;
 mod theme;
-use folium::{Redactions, search::Search};
+use folium::{Group, Mark, Redactions, search::Search};
 use search::SearchInput;
 
 mod ui;
@@ -13,7 +13,12 @@ use folium::{
     pdf::{self, Document},
 };
 use gpui::{prelude::*, *};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 use ui::edit::{Draft, Edit};
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -39,6 +44,14 @@ struct Folium {
     receipt: Option<(PathBuf, pdf::RemovalReport)>,
     book: Option<Book>,
     review: Redactions,
+    /// Groups of candidates whose rows are not listed.
+    folded: Vec<Group>,
+    /// The candidate chosen last, whose word can be chosen everywhere.
+    chosen: Option<usize>,
+    /// The rectangle being drawn on the page, from corner to corner in points.
+    drawn: Option<[[f32; 2]; 2]>,
+    /// Where the page is on the window.
+    sheet: Rc<Cell<Bounds<Pixels>>>,
     input: Option<Entity<SearchInput>>,
     query: String,
     matches: Search,
@@ -72,6 +85,11 @@ enum Action {
     Save,
     Turn(usize),
     Toggle(usize),
+    ToggleGroup(Group),
+    Fold(Group),
+    /// Choose the word of this candidate wherever it appears.
+    Everywhere(usize),
+    SaveImages,
     Extract,
     Suggest,
     AddMatches,
@@ -199,6 +217,46 @@ impl Folium {
             cx,
             move || pdf::page_image(&source, page),
             |app, png, _| app.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
+        );
+    }
+    /// Follow the pointer while a rectangle is drawn on the page.
+    fn draw_area(&mut self, at: Point<Pixels>, up: bool, cx: &mut Context<Self>) {
+        let Some(book) = self.book.clone() else {
+            return;
+        };
+        let sheet = self.sheet.get();
+        if self.busy.is_some() || self.tab != Tab::Redact || sheet.size.width <= px(0.) {
+            self.drawn = None;
+            return;
+        }
+        let [w, h] = book.document().index.sizes[self.page];
+        let scale = w / f32::from(sheet.size.width);
+        let at = [
+            (f32::from(at.x - sheet.left()) * scale).clamp(0., w),
+            (h - f32::from(at.y - sheet.top()) * scale).clamp(0., h),
+        ];
+        cx.notify();
+        let from = match self.drawn {
+            Some([from, _]) => from,
+            None if up => return,
+            None => at,
+        };
+        self.drawn = Some([from, at]);
+        if !up {
+            return;
+        }
+        self.drawn = None;
+        let bounds = between(from, at);
+        // A click on a candidate moves a little too.
+        if bounds[1].iter().any(|&side| side < 4.) {
+            return;
+        }
+        let page = self.page;
+        self.job(
+            "範囲を追加中",
+            cx,
+            move || book.mark_area(page, bounds),
+            |app, mark: Mark, _| app.review.select(vec![mark]),
         );
     }
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
@@ -407,8 +465,29 @@ impl Folium {
             Action::Turn(page) => self.show(page, cx),
             Action::Toggle(i) => {
                 self.review.toggle(i);
-                let page = self.review.hits()[i].page;
+                self.chosen = self.review.selected(i).then_some(i);
+                let page = self.review.marks()[i].page;
                 self.show(page, cx);
+            }
+            Action::ToggleGroup(group) => self.review.toggle_group(group),
+            Action::Fold(group) => match self.folded.iter().position(|g| *g == group) {
+                Some(at) => _ = self.folded.remove(at),
+                None => self.folded.push(group),
+            },
+            Action::Everywhere(i) => {
+                let input = book.clone();
+                let words = self.review.marks()[i].text.clone();
+                self.chosen = None;
+                self.job(
+                    "同じ語を検索中",
+                    cx,
+                    move || input.mark_words(&words),
+                    |app, marks, _| {
+                        let count = marks.len();
+                        app.review.select(marks);
+                        app.notice = Some(Ok(format!("同じ語を {count} か所で選択しました。")));
+                    },
+                );
             }
             Action::Source(use_ocr) => {
                 if page.uses_ocr() != use_ocr && book.use_ocr(p, use_ocr).is_ok() {
@@ -460,11 +539,19 @@ impl Folium {
                     .update(cx, |input, cx| input.clear(cx));
             }
             Action::AddMatches => {
-                let count = self.review.add(self.matches.hits().iter().cloned());
+                let input = book.clone();
+                let words = self.query.clone();
                 self.act(Action::Tab(Tab::Redact), cx);
-                self.notice = Some(Ok(format!(
-                    "検索結果から {count} 行を追加しました。消す行を選択してください。"
-                )));
+                self.job(
+                    "検索した語を追加中",
+                    cx,
+                    move || input.mark_words(&words),
+                    |app, marks, _| {
+                        let count = marks.len();
+                        app.review.select(marks);
+                        app.notice = Some(Ok(format!("検索した語を {count} か所で選択しました。")));
+                    },
+                );
             }
             Action::Suggest => {
                 let input = book.clone();
@@ -472,10 +559,10 @@ impl Folium {
                     "Ruri で墨消し候補を検出中",
                     cx,
                     move || input.suggest_redactions(),
-                    |app, hits, _| {
-                        let count = app.review.add(hits);
+                    |app, marks, _| {
+                        let count = app.review.add(marks);
                         app.notice = Some(Ok(format!(
-                            "新しい候補は {count} 行です。消す行を選択してください。"
+                            "新しい候補は {count} 件です。消すものを選択してください。"
                         )));
                     },
                 );
@@ -489,9 +576,10 @@ impl Folium {
                     |app, fields, _| app.fields = Some(fields),
                 );
             }
-            Action::Save | Action::SaveTranslation => {
+            Action::Save | Action::SaveImages | Action::SaveTranslation => {
                 let masks = self.review.export();
                 let translated = matches!(action, Action::SaveTranslation);
+                let as_images = matches!(action, Action::SaveImages);
                 if translated == masks.is_some() {
                     return;
                 }
@@ -520,6 +608,7 @@ impl Folium {
                                             &input.document().source,
                                             &path,
                                             &hits,
+                                            as_images,
                                         )?;
                                         Ok((path, Some(report)))
                                     } else {
@@ -529,13 +618,7 @@ impl Folium {
                                 },
                                 |app, (path, report), _| {
                                     let message = if let Some(report) = report {
-                                        let check = report.inspection();
-                                        let summary = format!(
-                                            "検査済み　{} ページ・黒塗り {} か所　{}",
-                                            check.pages,
-                                            check.masks,
-                                            path.display()
-                                        );
+                                        let summary = saved(&path, &report);
                                         app.receipt = Some((path, report));
                                         summary
                                     } else {
@@ -551,6 +634,50 @@ impl Folium {
             }
         }
     }
+}
+
+/// The rectangle with these opposite corners.
+fn between(a: [f32; 2], b: [f32; 2]) -> pdf::Bounds {
+    [
+        [a[0].min(b[0]), a[1].min(b[1])],
+        [(a[0] - b[0]).abs(), (a[1] - b[1]).abs()],
+    ]
+}
+
+/// What was checked, and what the reader still has to look at.
+fn saved(path: &Path, report: &pdf::RemovalReport) -> String {
+    let check = report.inspection();
+    let mut text = format!(
+        "検査済み　{} ページ・黒塗り {} か所",
+        check.pages, check.masks
+    );
+    let list = |pages: &[usize]| {
+        let first: Vec<_> = pages
+            .iter()
+            .take(8)
+            .map(|page| (page + 1).to_string())
+            .collect();
+        let more = if pages.len() > 8 { " ほか" } else { "" };
+        format!("{}{more}", first.join(", "))
+    };
+    if report.reason().is_some() {
+        text += "。範囲だけを安全に消せないため、全ページを画像にしました";
+    } else if report.keeps_text() {
+        text += "。ほかの文字は検索とコピーができます";
+    }
+    if !report.elsewhere().is_empty() {
+        text += &format!(
+            "。注意：消した語が {} ページの別の場所に残っています",
+            list(report.elsewhere())
+        );
+    }
+    if !report.unseen().is_empty() {
+        text += &format!(
+            "。注意：{} ページに、見えないがコピーできる文字があります",
+            list(report.unseen())
+        );
+    }
+    format!("{text}　{}", path.display())
 }
 
 fn main() {

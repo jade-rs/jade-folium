@@ -4,9 +4,10 @@ use folium::{
     batch::{Outcome, Task},
     compare,
     files::process_file,
-    pdf::{self, Document},
+    pdf::{self, Document, Hit, Kind},
 };
 use folium_edit::{Edit, Editor, Format};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, ffi::OsString, fs::File, io, path::Path, process::ExitCode};
 
@@ -15,6 +16,8 @@ folium audit PDF...
 folium ocr|en|ja|en-compact|ja-compact OUTPUT_DIR PDF...
 folium check PDF...
 folium edit EDITS.json INPUT.pdf OUTPUT.pdf
+folium candidates PDF...
+folium redact RULES.json INPUT.pdf OUTPUT.pdf
 folium retranslate en|ja OLD.pdf OLD-TRANSLATED.pdf NEW.pdf OUTPUT.pdf
 folium export docx|xlsx|md OUTPUT_DIR PDF...
 folium compare|compare-ocr BEFORE.pdf AFTER.pdf
@@ -53,6 +56,75 @@ fn check(path: &Path) -> Result<Value> {
         .map(|f| json!({"kind": f.kind, "page": f.page + 1, "bounds": f.bounds}))
         .collect();
     Ok(json!({"status": "checked", "pages": lines.len(), "findings": findings}))
+}
+
+/// Words that a redaction usually covers. Without the text itself, like `audit`.
+fn candidates(path: &Path) -> Result<Value> {
+    let document = Document::open(path)?;
+    let found: Vec<_> = document
+        .candidates
+        .iter()
+        .map(|c| {
+            json!({
+                "kind": c.kind, "page": c.page + 1, "areas": c.areas,
+                "characters": c.text.chars().count()
+            })
+        })
+        .collect();
+    Ok(json!({"status": "searched", "pages": document.index.pages, "candidates": found}))
+}
+
+/// What to remove. Pages are numbered from 1.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Rules {
+    /// Every candidate of these kinds.
+    kinds: Vec<Kind>,
+    /// Every place where these words appear.
+    words: Vec<String>,
+    areas: Vec<Hit>,
+    /// Turn every page into an image.
+    images: bool,
+}
+
+/// Remove everything the rules select or write nothing.
+fn redact(rules: &Path, input: &Path, output: &Path) -> Result<Value> {
+    let rules: Rules = serde_json::from_reader(io::BufReader::new(File::open(rules)?))
+        .context("墨消しの指定の JSON を読み込めません")?;
+    let document = Document::open(input)?;
+    let mut hits = Vec::new();
+    for mut area in rules.areas {
+        area.page = area
+            .page
+            .checked_sub(1)
+            .context("ページ番号は 1 から始まります")?;
+        hits.push(area);
+    }
+    let kinds = document
+        .candidates
+        .iter()
+        .filter(|c| c.kind.is_some_and(|kind| rules.kinds.contains(&kind)));
+    let found = pdf::find_words(&document.source, &rules.words)?;
+    for (index, places) in found.iter().enumerate() {
+        // A word that is not found may be misspelled, or drawn as an image.
+        ensure!(!places.is_empty(), "{} 番目の語が見つかりません", index + 1);
+    }
+    for found in kinds.chain(found.iter().flatten()) {
+        for &bounds in &found.areas {
+            let hit = Hit {
+                page: found.page,
+                text: String::new(),
+                bounds,
+            };
+            if !hits.contains(&hit) {
+                hits.push(hit);
+            }
+        }
+    }
+    let report = pdf::save_with_report(&document.source, output, &hits, rules.images)?;
+    let mut result = report.to_json();
+    result["status"] = json!("redacted");
+    Ok(result)
 }
 
 /// Apply every edit or write nothing.
@@ -132,6 +204,16 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
         }
         ("check", paths @ [_, ..]) => {
             return Ok(report(paths, |_, path| check(path)));
+        }
+        ("candidates", paths @ [_, ..]) => {
+            return Ok(report(paths, |_, path| candidates(path)));
+        }
+        ("redact", [rules, input, output]) => {
+            println!(
+                "{}",
+                redact(rules.as_ref(), input.as_ref(), output.as_ref())?
+            );
+            return Ok(ExitCode::SUCCESS);
         }
         ("edit", [edits, input, output]) => {
             println!("{}", edit(edits.as_ref(), input.as_ref(), output.as_ref())?);

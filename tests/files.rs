@@ -29,7 +29,8 @@ fn inspect_multiple_pdfs_across_a_pause_and_a_bad_file() -> anyhow::Result<()> {
     let broken = dir.path().join("invalid.pdf");
     fs::write(&broken, b"Invalid")?;
     let scan = dir.path().join("scan.pdf");
-    folium::pdf::save(&fs::read(&input)?, &scan, &[0])?;
+    let source = folium::pdf::Document::open(&input)?;
+    folium::pdf::save_with_report(&source.source, &scan, &source.index.hits[..1], true)?;
     let mut q = Queue::new(Task::Inspect, vec![input.clone(), broken, scan]);
     q.record(process_file(q.pending().unwrap(), q.task(), 0, None)?);
     fs::remove_file(input)?;

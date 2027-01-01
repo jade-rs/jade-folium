@@ -411,37 +411,77 @@ impl Folium {
                 );
             }
         }
-        for (id, hit) in self
-            .review
-            .hits()
-            .iter()
-            .enumerate()
-            .filter(|(_, hit)| hit.page == page)
-        {
-            let checked = self.review.selected(id);
-            if !checked && (small || self.hide_tools || self.tab != Tab::Redact) {
-                continue;
-            }
-            let [[x, y], [width, height]] = hit.bounds;
-            let mask = div()
+        let choosing = !small && !self.hide_tools && self.tab == Tab::Redact;
+        let place = |[[x, y], [width, height]]: folium::pdf::Bounds| {
+            div()
                 .absolute()
                 .left(px(x * scale))
                 .top(px((h - y - height) * scale))
                 .w(px(width * scale))
                 .h(px(height * scale))
-                .bg(if checked { rgb(0) } else { rgba(0xffb02061) });
-            if !small && !self.hide_tools && self.tab == Tab::Redact {
-                paper = paper.child(
-                    mask.id(("mask", id))
-                        .cursor_pointer()
-                        .hover(|s| s.border_1().border_color(rgb(GREEN)))
-                        .on_click(
-                            cx.listener(move |app, _, _, cx| app.act(Action::Toggle(id), cx)),
-                        ),
-                );
-            } else {
-                paper = paper.child(mask)
+        };
+        for (id, mark) in self.review.marks().iter().enumerate() {
+            let checked = self.review.selected(id);
+            if mark.page != page || !checked && !choosing {
+                continue;
             }
+            for (part, &bounds) in mark.areas.iter().enumerate() {
+                let mask = place(bounds).bg(if checked { rgb(0) } else { rgba(0xffb02061) });
+                paper = paper.child(if choosing {
+                    mask.id(ElementId::NamedInteger(
+                        format!("mask-{part}").into(),
+                        id as u64,
+                    ))
+                    .cursor_pointer()
+                    .hover(|s| s.border_1().border_color(rgb(GREEN)))
+                    .on_click(cx.listener(move |app, _, _, cx| app.act(Action::Toggle(id), cx)))
+                    .into_any_element()
+                } else {
+                    mask.into_any_element()
+                });
+            }
+        }
+        if choosing {
+            let sheet = self.sheet.clone();
+            if let Some([from, to]) = self.drawn {
+                let area = place(crate::between(from, to));
+                paper = paper.child(
+                    area.border_1()
+                        .border_color(rgb(GREEN))
+                        .bg(rgba(0x00000066)),
+                );
+            }
+            paper = paper
+                .cursor_crosshair()
+                .child(
+                    gpui::canvas(move |bounds, _, _| sheet.set(bounds), |_, _, _, _| ())
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                        app.draw_area(event.position, false, cx)
+                    }),
+                )
+                .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
+                    if event.dragging() && app.drawn.is_some() {
+                        app.draw_area(event.position, false, cx)
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|app, event: &MouseUpEvent, _, cx| {
+                        app.draw_area(event.position, true, cx)
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|app, event: &MouseUpEvent, _, cx| {
+                        app.draw_area(event.position, true, cx)
+                    }),
+                );
         }
         paper
     }
@@ -742,10 +782,12 @@ impl Folium {
                     footer = Some(
                         panel()
                             .gap_2()
-                            .child(muted("行全体を候補に追加します。保存前に選択できます。"))
+                            .child(muted(
+                                "一致した語を選択します。OCR したページでは行全体を選択します。",
+                            ))
                             .child(self.primary(
                                 "add-results",
-                                "検索結果を墨消し候補に追加",
+                                "検索した語を墨消しに追加",
                                 Action::AddMatches,
                                 true,
                                 cx,
@@ -1001,60 +1043,113 @@ impl Folium {
                 }
             }
             Tab::Redact => {
+                /// Rows listed for each group. The rest can be chosen on the page or as a group.
+                const ROWS: usize = 100;
                 let n = self.review.selected_count();
                 content = content
                     .gap_2()
                     .child(
                         row().justify_between().child(heading("墨消し候補"))
-                            .child(muted(format!("{} 件", self.review.hits().len()))),
+                            .child(muted(format!("{} 件", self.review.marks().len()))),
                     )
-                    .child(
-                        self.secondary("suggest", "AI で候補を検出", Action::Suggest, true, cx),
-                    )
-                    .child(muted("会社名、氏名、日付、金額を含む行を探します。黄色の範囲を確認して選んでください。画像のページは先に OCR が必要です。").mb_2());
-                for (i, hit) in self.review.hits().iter().enumerate() {
-                    let checked = self.review.selected(i);
+                    .child(muted("紙面をドラッグすると範囲を追加できます。黄色は候補、黒は消す場所です。画像のページは先に OCR が必要です。").mb_1());
+                if let Some(id) = self.chosen {
                     content = content.child(
-                        row()
-                            .id(("hit", i))
-                            .p_3()
-                            .rounded(px(10.))
-                            .gap_3()
-                            .border_1()
-                            .cursor_pointer()
-                            .bg(rgb(if checked { PALE } else { 0xffffff }))
-                            .border_color(rgb(if checked { GREEN } else { LINE }))
-                            .hover(|s| s.border_color(rgb(GREEN)))
-                            .child(
-                                div()
-                                    .size(px(16.))
-                                    .flex_none()
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(rgb(EDGE))
-                                    .when(checked, |el| {
-                                        el.bg(rgb(GREEN))
-                                            .border_color(rgb(GREEN))
-                                            .child(icon("check").size(px(14.)).text_color(white()))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(muted(format!("{} ページ", hit.page + 1)))
-                                    .child(heading(hit.text.clone())),
-                            )
-                            .on_click(
-                                cx.listener(move |app, _, _, cx| app.act(Action::Toggle(i), cx)),
-                            ),
+                        self.secondary("everywhere", "", Action::Everywhere(id), true, cx)
+                            .child(div().truncate().child(format!(
+                                "「{}」をすべての場所で選択",
+                                self.review.marks()[id].text
+                            ))),
                     );
                 }
+                let check = |on: bool| {
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgb(EDGE))
+                        .when(on, |el| {
+                            el.bg(rgb(GREEN))
+                                .border_color(rgb(GREEN))
+                                .child(icon("check").size(px(14.)).text_color(white()))
+                        })
+                };
+                for (at, (group, ids)) in self.review.groups().into_iter().enumerate() {
+                    let folded = self.folded.contains(&group);
+                    let chosen = ids.iter().filter(|&&id| self.review.selected(id)).count();
+                    content = content.child(
+                        row()
+                            .mt_2()
+                            .justify_between()
+                            .child(
+                                row()
+                                    .id(("group", at))
+                                    .flex_1()
+                                    .cursor_pointer()
+                                    .child(check(chosen == ids.len()))
+                                    .child(heading(group.label()))
+                                    .child(muted(format!("{chosen} / {}", ids.len())))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.act(Action::ToggleGroup(group), cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("fold", at))
+                                    .p_1()
+                                    .cursor_pointer()
+                                    .child(icon(if folded { "plus" } else { "minus" }))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.act(Action::Fold(group), cx)
+                                    })),
+                            ),
+                    );
+                    if folded {
+                        continue;
+                    }
+                    for &i in ids.iter().take(ROWS) {
+                        let mark = &self.review.marks()[i];
+                        let checked = self.review.selected(i);
+                        content = content.child(
+                            row()
+                                .id(("hit", i))
+                                .px_3()
+                                .py_2()
+                                .rounded(px(8.))
+                                .gap_3()
+                                .cursor_pointer()
+                                .when(checked, |el| el.bg(rgb(PALE)))
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .child(check(checked))
+                                .child(div().flex_1().min_w_0().truncate().child(mark.text.clone()))
+                                .child(muted(format!("{} ページ", mark.page + 1)))
+                                .on_click(
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.act(Action::Toggle(i), cx)
+                                    }),
+                                ),
+                        );
+                    }
+                    if ids.len() > ROWS {
+                        content = content.child(muted(format!("ほか {} 件", ids.len() - ROWS)));
+                    }
+                }
+                content = content.child(
+                    self.secondary(
+                        "suggest",
+                        "AI で候補をさらに探す",
+                        Action::Suggest,
+                        true,
+                        cx,
+                    )
+                    .mt_3(),
+                );
                 let save = self
                     .primary("save", "", Action::Save, n > 0 && self.image.is_some(), cx)
                     .child(icon("save").text_color(white()))
                     .child("墨消しして保存");
-                let warning = "保存した PDF は画像になり、文字の検索とコピーはできません。選び忘れは検査できないため、目視でも確認してください。";
+                let warning = "選んだ部分の文字と画像を PDF から取り除きます。残りの文字は検索できます。選び忘れは検査できないため、目視でも確認してください。";
                 footer = Some(
                     panel()
                         .gap_3()
@@ -1065,6 +1160,13 @@ impl Folium {
                         }))
                         .child(muted(warning))
                         .child(save)
+                        .child(self.control(
+                            "save-images",
+                            "全ページを画像にして保存",
+                            Action::SaveImages,
+                            n > 0 && self.image.is_some(),
+                            cx,
+                        ))
                         .when(self.receipt.is_some(), |el| {
                             el.child(self.control(
                                 "receipt",

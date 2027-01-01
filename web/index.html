@@ -41,8 +41,8 @@
     </div>
     <ol class="steps">
       <li><h2>検査する</h2><p class="note">見た目では消えていても、ファイルに残っている文字を一覧にします。</p></li>
-      <li><h2>選ぶ</h2><p class="note">ページを囲むか、語句を入力して、消す範囲を決めます。</p></li>
-      <li><h2>保存する</h2><p class="note">全ページを画像にして塗りつぶし、文字が残っていないことを確かめて保存します。</p></li>
+      <li><h2>選ぶ</h2><p class="note">氏名や住所などの候補から選ぶか、ページを囲んで、消す範囲を決めます。</p></li>
+      <li><h2>保存する</h2><p class="note">選んだ部分の文字と画像を取り除き、残っていないことを確かめて保存します。ほかの文字は検索できます。</p></li>
     </ol>
   </div>
   <div id="pages" hidden role="region" aria-label="ページ" tabindex="0"></div>
@@ -55,16 +55,20 @@
     </section>
     <section>
       <h2>消す範囲を選ぶ</h2>
-      <p class="note">ページの上をドラッグして囲みます。選んだ範囲は、もう一度押すと外れます。保存した PDF は画像になり、文字の検索とコピーはできません。</p>
+      <p class="note">ページの上をドラッグして囲みます。選んだ範囲は、もう一度押すと外れます。選んだ部分の文字と画像は PDF から取り除かれ、ほかの文字は検索できます。</p>
       <button type="button" id="draw" aria-pressed="false">指で囲む</button>
       <form id="search">
-        <input id="query" type="search" aria-label="墨消しする語句" placeholder="語句を含む行を選ぶ">
+        <input id="query" type="search" aria-label="墨消しする語句" placeholder="同じ語句をすべて選ぶ">
         <button>選ぶ</button>
       </form>
+      <h3>候補</h3>
+      <div id="candidates"></div>
+      <p class="note">候補は規則で探しています。見つからない氏名や会社名もあるため、必ず目視で確認してください。</p>
     </section>
     <div class="finish">
       <p id="count" aria-live="polite"></p>
       <button type="button" id="save" class="strong" disabled>墨消しして保存</button>
+      <button type="button" id="images" disabled>全ページを画像にして保存</button>
     </div>
   </aside>
 </main>
