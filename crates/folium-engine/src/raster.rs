@@ -107,6 +107,41 @@ pub fn paper(image: &Bitmap, bounds: Bounds, size: [f32; 2], column: bool) -> [u
     })
 }
 
+/// How much of each pixel along a line is drawn on, from 0 to 1: of each pixel column, or of each
+/// row in a column of text. What runs through the whole line, such as a rule, is left out.
+pub fn ink_along(image: &Bitmap, bounds: Bounds, size: [f32; 2], column: bool) -> Vec<f32> {
+    let paper = paper(image, bounds, size, column);
+    let [left, top, right, bottom] = pixels(image, bounds, size);
+    let (wide, high) = (right - left, bottom - top);
+    let difference = |along: usize, across: usize| {
+        let (x, y) = if column {
+            (left + across, top + along)
+        } else {
+            (left + along, top + across)
+        };
+        let at = (y * image.width as usize + x) * 4;
+        let pixel = &image.data[at..at + 3];
+        pixel.iter().zip(paper).map(|(v, p)| v.abs_diff(p)).max()
+    };
+    let (length, depth) = if column { (high, wide) } else { (wide, high) };
+    let darkest = (0..length)
+        .flat_map(|along| (0..depth).filter_map(move |across| difference(along, across)))
+        .max();
+    // Stains and the grain of a scan are not ink.
+    let limit = (darkest.unwrap_or(0) / 3).max(24);
+    let mut out: Vec<f32> = (0..length)
+        .map(|along| {
+            let drawn = (0..depth).filter(|&across| difference(along, across) > Some(limit));
+            drawn.count() as f32 / depth.max(1) as f32
+        })
+        .collect();
+    let mut sorted = out.clone();
+    sorted.sort_by(f32::total_cmp);
+    let always = sorted.get(length / 20).copied().unwrap_or(0.);
+    out.iter_mut().for_each(|v| *v = (*v - always).max(0.));
+    out
+}
+
 /// The color of the marks on the paper: the pixel furthest from the paper's color.
 pub fn ink(image: &Bitmap, bounds: Bounds, size: [f32; 2]) -> [u8; 3] {
     let paper = paper(image, bounds, size, is_column(bounds));

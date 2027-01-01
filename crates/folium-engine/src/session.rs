@@ -1,6 +1,6 @@
 //! Edits to one document, with a single undo history for pages and their contents.
 use crate::{
-    Bounds, MAX_BYTES, MAX_PAGES, Pdf, TextRun, from_top, inside, is_column, raster,
+    Bounds, MAX_BYTES, MAX_PAGES, Pdf, SCALE, TextRun, from_top, inside, is_column, layer, raster,
     replace::{crossing, overlap},
     to_top, vertical, write,
 };
@@ -619,6 +619,10 @@ impl Session {
                 fonts.extend(setting.fallbacks.into_iter().map(|f| f.font));
             }
         }
+        if let Edit::TextLayer { page, lines } = edit {
+            let image = self.view.render(*page, SCALE)?;
+            layer::settle(&mut doc, *page, lines, self.view.size(*page)?, &image)?;
+        }
         fonts.sort();
         fonts.dedup();
 
@@ -1012,10 +1016,7 @@ impl Session {
                     "OCR の位置が不正です"
                 );
                 Plan {
-                    ops: vec![Op::AddTextLayer {
-                        page: *page,
-                        words: lines.iter().map(|l| crate::layer_word(l, size)).collect(),
-                    }],
+                    ops: vec![layer::op(*page, lines, size)],
                     area: Some((*page, Vec::new())),
                     expect: lines.iter().map(|l| (*page, l.text.clone())).collect(),
                 }

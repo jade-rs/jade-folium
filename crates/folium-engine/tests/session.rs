@@ -818,3 +818,134 @@ fn only_a_font_with_japanese_letters_can_be_supplied() {
         assert!(Font::supply(file.into()).is_err());
     }
 }
+
+/// A picture of the page with the words a recognizer would read on it: no spaces, and with
+/// `misread` in place of what is there.
+fn scanned(source: &Session, misread: &[(&str, &str)]) -> Session {
+    let picture = source.view().page_image(0).unwrap();
+    let mut s = Session::open(blank()).unwrap();
+    s.apply(Edit::AddImage {
+        page: 0,
+        bounds: [[0., 0.], [595., 842.]],
+        image: picture.into(),
+    })
+    .unwrap();
+    let mut lines: Vec<Line> = source.view().index().unwrap().lines[0].clone();
+    for line in &mut lines {
+        line.text.retain(|c| !c.is_whitespace());
+        for (there, read) in misread {
+            line.text = line.text.replace(there, read);
+        }
+    }
+    s.apply(Edit::TextLayer { page: 0, lines }).unwrap();
+    s
+}
+
+/// The area of these words on the scan covers them on the original, and little else.
+fn assert_on_picture(source: &Session, scan: &Session, words: &str) {
+    let place = |s: &Session| {
+        let found = s.view().find(words).unwrap();
+        assert_eq!(found.len(), 1, "{words}: {}", text(s, 0));
+        assert_eq!(found[0].areas.len(), 1, "{words}");
+        let [[x, y], [w, h]] = found[0].areas[0];
+        if h > w { [y, y + h] } else { [x, x + w] }
+    };
+    let (there, found) = (place(source), place(scan));
+    let bare = (found[0] - there[0]).max(there[1] - found[1]);
+    assert!(bare < 3.5, "{words} sticks out by {bare} pt");
+    // Half of a space beside the words may be covered with them.
+    let beyond = (there[0] - found[0]).max(found[1] - there[1]);
+    assert!(beyond < 8., "{words} is covered {beyond} pt too far");
+}
+
+/// The lines of a page without their spaces.
+fn tight(s: &Session) -> Vec<String> {
+    let lines = &s.view().index().unwrap().lines[0];
+    let tight = |line: &Line| line.text.split_whitespace().collect();
+    lines.iter().map(tight).collect()
+}
+
+#[test]
+fn recognized_characters_lie_on_their_picture() {
+    let mut source = Session::open(blank()).unwrap();
+    let lines = [
+        "委託料は、月額120,000円（消費税別）とし、翌月末日までに支払う。",
+        "契約期間は、2026年4月1日から2027年3月31日までとする。",
+        "連絡先　03-0000-0000　sample@example.com",
+        "ご請求金額　143,000円　（内消費税　13,000円）",
+        "振込先　見本銀行　本店　普通　1111111",
+        "管理番号　No.1117-11　令和11年11月11日",
+        "氏名　見本　一二三　　様",
+        "代表者　見　本　太　郎",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        let y = 700. - 40. * i as f32;
+        add(&mut source, 0, 60., y, 480., line, Align::Left);
+    }
+    let scan = scanned(&source, &[("03-0000-0000", "03-000-0000")]);
+    for words in [
+        "120,000円",
+        "消費税別",
+        "支払う",
+        "2026年4月1日",
+        "2027年3月31日",
+        "連絡先",
+        "sample@example.com",
+        "143,000円",
+        "13,000円",
+        "見本銀行",
+        "1111111",
+        "1117-11",
+        "令和11年11月11日",
+        "見本一二三",
+    ] {
+        assert_on_picture(&source, &scan, words);
+    }
+    // Gaps between the characters must not become spaces: a number or a name with a space in it
+    // is detected only in part.
+    let lines: Vec<String> = scan.view().index().unwrap().lines[0]
+        .iter()
+        .map(|line| line.text.clone())
+        .collect();
+    assert_eq!(
+        lines,
+        tight(&source)
+            .iter()
+            .map(|line| line.replace("03-0000-0000", "03-000-0000"))
+            .collect::<Vec<_>>()
+    );
+    // The digit that was not read belongs to the number around it.
+    let number = scan.view().find("03-000-0000").unwrap()[0].areas[0];
+    let real = source.view().find("03-0000-0000").unwrap()[0].areas[0];
+    let ends = |[[x, _], [w, _]]: [[f32; 2]; 2]| (x, x + w);
+    let ((from, to), (start, end)) = (ends(number), ends(real));
+    assert!(from < start + 2. && to > end - 2., "{number:?} {real:?}");
+    assert!(from > start - 8. && to < end + 8., "{number:?} {real:?}");
+}
+
+#[test]
+fn recognized_characters_of_a_column_lie_on_their_picture() {
+    let mut source = Session::open(blank()).unwrap();
+    let style = Style {
+        size: 14.,
+        vertical: true,
+        ..Style::default()
+    };
+    source
+        .apply(Edit::AddText {
+            page: 0,
+            bounds: [[300., 200.], [24., 560.]],
+            text: "甲は、一切の秘密を、第三者に開示し、又は漏えいしてはならない。".into(),
+            style,
+        })
+        .unwrap();
+    let scan = scanned(&source, &[]);
+    for words in ["秘密", "第三者", "漏えい"] {
+        assert_on_picture(&source, &scan, words);
+    }
+    // One character that was not read does not move the others.
+    let scan = scanned(&source, &[("一切の", "一の")]);
+    for words in ["秘密", "第三者", "漏えい"] {
+        assert_on_picture(&source, &scan, words);
+    }
+}
