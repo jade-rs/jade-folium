@@ -20,6 +20,7 @@ mod audit;
 mod detect;
 mod export;
 mod fonts;
+mod look;
 mod raster;
 mod redact;
 mod replace;
@@ -28,6 +29,7 @@ mod vertical;
 pub use audit::{Audit, Finding, Leak};
 pub use detect::{Candidate, Kind, fold, kinds_in};
 pub use export::Format;
+pub use look::{Fill, Look};
 pub use redact::{Method, Redaction};
 pub use session::{
     Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Ink, Mark, Note, Picture, Place,
@@ -455,7 +457,13 @@ fn drawn_columns(doc: &EditDoc, page: usize) -> Vec<Vec<Rect>> {
         if text.is_empty() || x1 - x0 > 1.3 * em {
             continue;
         }
-        let drawn = Rect::new(x0, y0, x1, y1);
+        // Some fonts give their characters boxes far higher than the step to the next one.
+        let extra = if text.chars().count() == 1 {
+            (y1 - y0 - em).max(0.) / 2.
+        } else {
+            0.
+        };
+        let drawn = Rect::new(x0, y0 + extra, x1, y1 - extra);
         let stop = text.chars().all(is_stop);
         let next = last.and_then(|above| {
             let gap = y0 - above.y1;
@@ -477,7 +485,9 @@ fn drawn_columns(doc: &EditDoc, page: usize) -> Vec<Vec<Rect>> {
             continue;
         };
         column.push(drawn);
-        *count += text.chars().filter(|c| is_japanese(*c)).count();
+        // The editor cannot name the characters of a font that is not embedded.
+        let counted = |c: &char| is_japanese(*c) || *c == '\u{fffd}';
+        *count += text.chars().filter(counted).count();
     }
     let mut counts = japanese.into_iter();
     out.retain(|_| counts.next().is_some_and(|count| count >= 3));

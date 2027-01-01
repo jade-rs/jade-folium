@@ -1,6 +1,6 @@
 //! What web/worker.js calls. Structured values cross as JSON; PDF and PNG as bytes.
 #![cfg(target_arch = "wasm32")]
-use folium_engine::{Hit, Pdf};
+use folium_engine::{Hit, Look, Pdf};
 use wasm_bindgen::prelude::*;
 
 type Result<T> = std::result::Result<T, JsError>;
@@ -60,13 +60,14 @@ impl Reader {
     }
 
     /// Takes `[{page, bounds}, ...]` and makes a new, inspected PDF.
-    pub fn redact(&self, areas: &str, as_images: bool) -> Result<Redacted> {
+    /// `fill` is `black`, `gray` or `white`.
+    pub fn redact(&self, areas: &str, as_images: bool, fill: &str) -> Result<Redacted> {
         let hits: Vec<Hit> = serde_json::from_str(areas)?;
-        let done = if as_images {
-            self.0.redact_as_images(&hits)
-        } else {
-            self.0.redact(&hits)
+        let look = Look {
+            fill: serde_json::from_value(fill.into())?,
+            ..Look::default()
         };
+        let done = self.0.redact_with(&hits, as_images, &look);
         done.map(Redacted).map_err(js)
     }
 }

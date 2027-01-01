@@ -3,7 +3,7 @@
 //! The library that rewrites the page is not trusted with the result. Every step is written,
 //! opened again and compared with what went in. When a check fails, all pages become images.
 use crate::{
-    Bounds, Hit, Leak, Pdf, SCALE, clip,
+    Bounds, Fill, Hit, Leak, Look, Pdf, SCALE, clip,
     detect::{Kind, fold, kinds_in},
     fonts::{self, Used, dict_of, reach},
     from_top, inside, raster, same_sizes, to_top, write,
@@ -24,7 +24,7 @@ use reader_ops::{
 };
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Mutex,
 };
 
@@ -50,6 +50,8 @@ pub struct Redaction {
     pub elsewhere: Vec<usize>,
     /// Text outside the areas that cannot be seen but can be copied, with its page.
     pub unseen: Vec<(usize, String)>,
+    /// How many boxes hold the label. The others are too small for it.
+    pub labels: usize,
 }
 
 /// A character this much inside an area belongs to it.
@@ -58,25 +60,42 @@ const SHARE: f32 = 0.25;
 impl Pdf {
     /// Cut the areas out of the PDF, or make every page an image if that cannot be proven.
     pub fn redact(&self, hits: &[Hit]) -> Result<Redaction> {
-        let areas = self.cover(hits)?;
-        match self.cut(&areas) {
-            Ok(done) => Ok(done),
-            Err(error) => Ok(Redaction {
-                reason: Some(format!("{error:#}")),
-                ..self.redact_as_images(hits)?
-            }),
-        }
+        self.redact_with(hits, false, &Look::default())
     }
 
-    /// Rebuild every page as an image with the areas painted black, then inspect the result.
+    /// `redact`, or `redact_as_images`, with boxes of this look.
+    pub fn redact_with(&self, hits: &[Hit], as_images: bool, look: &Look) -> Result<Redaction> {
+        look.check()?;
+        let areas = self.cover(hits)?;
+        let mut done = if as_images {
+            self.flatten(areas, look.fill)?
+        } else {
+            match self.cut(&areas, look.fill) {
+                Ok(done) => done,
+                Err(error) => Redaction {
+                    reason: Some(format!("{error:#}")),
+                    ..self.flatten(areas, look.fill)?
+                },
+            }
+        };
+        if !look.label.trim().is_empty() {
+            (done.bytes, done.labels) = self.reopen(&done.bytes)?.labeled(&done.areas, look)?;
+        }
+        Ok(done)
+    }
+
+    /// Rebuild every page as an image with the areas painted over, then inspect the result.
     /// Nothing of the original file's structure is copied.
     pub fn redact_as_images(&self, hits: &[Hit]) -> Result<Redaction> {
-        let areas = self.cover(hits)?;
+        self.redact_with(hits, true, &Look::default())
+    }
+
+    fn flatten(&self, areas: Vec<Hit>, fill: Fill) -> Result<Redaction> {
         let mut out = raster::Pages::new(&self.sizes)?;
         for (page, &size) in self.sizes.iter().enumerate() {
             let mut image = self.render(page, SCALE)?;
             for hit in areas.iter().filter(|hit| hit.page == page) {
-                raster::fill(&mut image, hit.bounds, size, [0; 3]);
+                raster::fill(&mut image, hit.bounds, size, fill.rgb());
             }
             out.add(page, &image)?;
         }
@@ -89,7 +108,7 @@ impl Pdf {
                 page + 1
             );
         }
-        saved.verify_redaction(&areas)?;
+        saved.verify(&areas, fill)?;
         Ok(Redaction {
             bytes,
             method: Method::Flattened,
@@ -97,12 +116,17 @@ impl Pdf {
             areas,
             elsewhere: Vec::new(),
             unseen: Vec::new(),
+            labels: 0,
         })
     }
 
     /// Require areas without text or annotations, and black pixels throughout each of them.
     /// This cannot detect areas nobody selected.
     pub fn verify_redaction(&self, hits: &[Hit]) -> Result<()> {
+        self.verify(hits, Fill::Black)
+    }
+
+    fn verify(&self, hits: &[Hit], fill: Fill) -> Result<()> {
         for (page, areas) in self.by_page(hits)? {
             let size = self.sizes[page];
             let areas: Vec<Rect> = areas.iter().map(|area| rect(*area, size)).collect();
@@ -125,8 +149,8 @@ impl Pdf {
             for area in &areas {
                 let bounds = from_top([area.x0, area.y0, area.x1, area.y1], size);
                 ensure!(
-                    raster::all_black(&image, bounds, size),
-                    "{} ページ目の墨消し範囲に黒以外の画素があります",
+                    raster::filled(&image, bounds, size, fill.rgb()),
+                    "{} ページ目の墨消し範囲に塗り残しがあります",
                     page + 1
                 );
             }
@@ -179,7 +203,7 @@ impl Pdf {
         Ok(pages)
     }
 
-    fn reopen(&self, bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn reopen(&self, bytes: &[u8]) -> Result<Self> {
         let saved = Self::open(bytes.to_vec())?;
         ensure!(
             same_sizes(&saved.sizes, &self.sizes),
@@ -188,7 +212,7 @@ impl Pdf {
         Ok(saved)
     }
 
-    fn cut(&self, hits: &[Hit]) -> Result<Redaction> {
+    fn cut(&self, hits: &[Hit], fill: Fill) -> Result<Redaction> {
         let pages = self.by_page(hits)?;
         // Images are looked up in the file as it was opened, so form fields and notes have to be
         // part of a written page first.
@@ -264,12 +288,15 @@ impl Pdf {
         let mut doc = bare.edit()?;
         for (&page, areas) in &pages {
             let size = self.sizes[page];
-            let items = areas.iter().map(|&area| black(area, size)).collect();
+            let items = areas
+                .iter()
+                .map(|&area| painted(area, size, fill))
+                .collect();
             doc.apply(Op::Draw { page, items })?;
         }
         let bytes = write(&doc)?;
         let saved = self.reopen(&bytes)?;
-        saved.verify_redaction(hits)?;
+        saved.verify(hits, fill)?;
         for (page, &size) in self.sizes.iter().enumerate() {
             let none = Vec::new();
             let areas = pages.get(&page).unwrap_or(&none);
@@ -316,6 +343,7 @@ impl Pdf {
             areas: hits.to_vec(),
             elsewhere,
             unseen: unseen.collect(),
+            labels: 0,
             bytes,
         })
     }
@@ -530,17 +558,41 @@ fn same_text(before: &Pdf, after: &Pdf, page: usize, areas: &[Bounds]) -> Result
         Ok(chars.map(|c| (c.c, c.quad.bbox())).collect())
     };
     let (before, after) = (rest(before)?, rest(after)?);
+    // Characters are paired by their place. Their order is no help: what is removed between
+    // columns that stand close together changes which of them look like one line.
+    let mut left: HashMap<char, Vec<Rect>> = HashMap::new();
+    for &(c, place) in &after {
+        left.entry(c).or_default().push(place);
+    }
+    let by = |from: &Rect, to: &Rect| {
+        let mut by = [to.x0 - from.x0, to.y0 - from.y0].map(f32::abs);
+        by.sort_unstable_by(f32::total_cmp);
+        by
+    };
     let mut moved = Vec::new();
-    let same = before.len() == after.len()
-        && before.iter().zip(&after).all(|((a, from), (b, to))| {
-            let mut by = [to.x0 - from.x0, to.y0 - from.y0].map(f32::abs);
-            by.sort_unstable_by(f32::total_cmp);
-            if by[1] > 0.1 {
-                moved.extend([from, to].map(|r| from_top([r.x0, r.y0, r.x1, r.y1], size)));
-            }
-            let letter = from.width().max(from.height());
-            a == b && by[0] < 0.1 && by[1] <= letter * 0.25 * areas.len() as f32 + 0.1
-        });
+    let mut same = before.len() == after.len();
+    // First those that stayed, so that no moved character takes the place of one of them.
+    let mut shifted = Vec::new();
+    for (c, from) in &before {
+        let places = left.entry(*c).or_default();
+        match places.iter().position(|to| by(from, to)[1] <= 0.1) {
+            Some(at) => _ = places.swap_remove(at),
+            None => shifted.push((c, from)),
+        }
+    }
+    for (c, from) in shifted {
+        let places = left.entry(*c).or_default();
+        let most = from.width().max(from.height()) * 0.25 * areas.len() as f32 + 0.1;
+        let nearest = (0..places.len())
+            .filter(|&i| by(from, &places[i])[0] < 0.1 && by(from, &places[i])[1] <= most)
+            .min_by(|&i, &j| by(from, &places[i])[1].total_cmp(&by(from, &places[j])[1]));
+        let Some(at) = nearest else {
+            same = false;
+            break;
+        };
+        let to = places.swap_remove(at);
+        moved.extend([from, &to].map(|r| from_top([r.x0, r.y0, r.x1, r.y1], size)));
+    }
     ensure!(
         same,
         "{} ページ目の選択していない文字が変わります",
@@ -828,14 +880,16 @@ fn tells(key: &str) -> bool {
     letters >= 2 || key.chars().filter(|c| c.is_alphanumeric()).count() >= 4
 }
 
-fn black(area: Bounds, size: [f32; 2]) -> DrawItem {
+fn painted(area: Bounds, size: [f32; 2], fill: Fill) -> DrawItem {
     DrawItem {
         shape: ShapeCmd::Rect {
             rect: to_top(area, size).map(f64::from),
             radius: 0.,
         },
         style: PaintStyle {
-            fill: Some([0.; 3]),
+            fill: Some(fill.rgb().map(|v| f64::from(v) / 255.)),
+            // The default is a black line around the shape.
+            stroke: None,
             ..PaintStyle::default()
         },
         rotate_deg: 0.,

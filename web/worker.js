@@ -27,8 +27,8 @@ const commands = {
   candidates: () => JSON.parse(reader.candidates()),
   find: (words) => JSON.parse(reader.find(words)),
   cover: (areas) => JSON.parse(reader.cover(JSON.stringify(areas))),
-  redact({ areas, images }) {
-    const done = reader.redact(JSON.stringify(areas), images);
+  redact({ areas, images, fill }) {
+    const done = reader.redact(JSON.stringify(areas), images, fill);
     try {
       return { pdf: done.bytes(), report: JSON.parse(done.report()) };
     } finally {

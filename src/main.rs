@@ -10,7 +10,7 @@ mod ui;
 use folium::{
     Book, Language, Operation, TranslationModel,
     extract::Field,
-    pdf::{self, Document},
+    pdf::{self, Document, Fill},
 };
 use gpui::{prelude::*, *};
 use std::{
@@ -46,6 +46,7 @@ struct Folium {
     review: Redactions,
     /// Groups of candidates whose rows are not listed.
     folded: Vec<Group>,
+    look: pdf::Look,
     /// The candidate chosen last, whose word can be chosen everywhere.
     chosen: Option<usize>,
     /// The rectangle being drawn on the page, from corner to corner in points.
@@ -90,6 +91,9 @@ enum Action {
     /// Choose the word of this candidate wherever it appears.
     Everywhere(usize),
     SaveImages,
+    Fill(pdf::Fill),
+    /// What is written into the boxes.
+    Label(&'static str),
     Extract,
     Suggest,
     AddMatches,
@@ -470,6 +474,8 @@ impl Folium {
                 self.show(page, cx);
             }
             Action::ToggleGroup(group) => self.review.toggle_group(group),
+            Action::Fill(fill) => self.look.fill = fill,
+            Action::Label(label) => self.look.label = label.into(),
             Action::Fold(group) => match self.folded.iter().position(|g| *g == group) {
                 Some(at) => _ = self.folded.remove(at),
                 None => self.folded.push(group),
@@ -580,6 +586,7 @@ impl Folium {
                 let masks = self.review.export();
                 let translated = matches!(action, Action::SaveTranslation);
                 let as_images = matches!(action, Action::SaveImages);
+                let look = self.look.clone();
                 if translated == masks.is_some() {
                     return;
                 }
@@ -609,6 +616,7 @@ impl Folium {
                                             &path,
                                             &hits,
                                             as_images,
+                                            &look,
                                         )?;
                                         Ok((path, Some(report)))
                                     } else {
@@ -648,7 +656,7 @@ fn between(a: [f32; 2], b: [f32; 2]) -> pdf::Bounds {
 fn saved(path: &Path, report: &pdf::RemovalReport) -> String {
     let check = report.inspection();
     let mut text = format!(
-        "検査済み　{} ページ・黒塗り {} か所",
+        "検査済み　{} ページ・墨消し {} か所",
         check.pages, check.masks
     );
     let list = |pages: &[usize]| {
@@ -660,6 +668,12 @@ fn saved(path: &Path, report: &pdf::RemovalReport) -> String {
         let more = if pages.len() > 8 { " ほか" } else { "" };
         format!("{}{more}", first.join(", "))
     };
+    if report.unlabeled() > 0 {
+        text += &format!(
+            "。{} か所は、小さいか重なっているため文字を入れていません",
+            report.unlabeled()
+        );
+    }
     if report.reason().is_some() {
         text += "。範囲だけを安全に消せないため、全ページを画像にしました";
     } else if report.keeps_text() {

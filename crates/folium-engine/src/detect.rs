@@ -194,6 +194,8 @@ struct Flow {
     /// Where each character came from: its byte offset, its cell, and its character on the page.
     from: Vec<(usize, usize, usize)>,
     boxes: Vec<reader_core::Rect>,
+    /// Line breaks with the next line close by, where a word can go on.
+    close: BTreeSet<usize>,
     size: [f32; 2],
 }
 
@@ -202,12 +204,18 @@ impl Flow {
         let cells = cells(page, size, columns);
         let mut text = String::new();
         let mut from = Vec::new();
+        let mut close = BTreeSet::new();
         for (at, cell) in cells.iter().enumerate() {
             if at > 0 {
                 match joint(&cells[at - 1], cell) {
                     Some("") => {}
                     Some(space) => text.push_str(space),
-                    None => text.push('\n'),
+                    None => {
+                        if beside(&cells[at - 1], cell) {
+                            close.insert(text.len());
+                        }
+                        text.push('\n')
+                    }
                 }
             }
             for &i in &cell.chars {
@@ -224,6 +232,7 @@ impl Flow {
         Self {
             text,
             from,
+            close,
             boxes: page.chars.iter().map(|c| c.quad.bbox()).collect(),
             size,
         }
@@ -258,8 +267,13 @@ impl Flow {
     fn find(&self, words: &str) -> Vec<Range<usize>> {
         let mut plain = String::with_capacity(self.text.len());
         let mut at = Vec::with_capacity(self.text.len());
+        // One or two characters meet by chance at the ends of lines.
+        let long = words.chars().count() >= 3;
         for (i, c) in self.text.char_indices() {
-            // A line that does not wrap ends the text before it.
+            if long && self.close.contains(&i) {
+                continue;
+            }
+            // Any other line that does not wrap ends the text before it.
             if c == '\n' || !c.is_whitespace() {
                 for low in c.to_lowercase() {
                     plain.push(low);
@@ -303,6 +317,18 @@ fn joint(a: &Cell, b: &Cell) -> Option<&'static str> {
         let broken = latin(a.line.text.chars().next_back()) && latin(b.line.text.chars().next());
         if broken { " " } else { "" }
     })
+}
+
+/// Whether the second cell is near enough to go on with a word of the first, as in a narrow table
+/// cell or a note set in two small lines. Numbers beside each other are numbers of their own.
+fn beside(a: &Cell, b: &Cell) -> bool {
+    let ([[ax, ay], [aw, ah]], [[bx, by], [bw, bh]]) = (a.line.bounds, b.line.bounds);
+    let em = aw.min(ah).max(bw.min(bh));
+    let apart = |a: f32, along: f32, b: f32, blong: f32| (b - a - along).max(a - b - blong);
+    let number = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    apart(ax, aw, bx, bw) <= 1.5 * em
+        && apart(ay, ah, by, bh) <= 1.5 * em
+        && !(number(a.line.text.chars().next_back()) && number(b.line.text.chars().next()))
 }
 
 type Found = (Kind, Range<usize>);
