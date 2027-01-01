@@ -1,4 +1,5 @@
 pub(crate) mod edit;
+pub(crate) mod leaks;
 mod tasks;
 mod translation;
 use super::*;
@@ -420,6 +421,17 @@ impl Folium {
                 .w(px(width * scale))
                 .h(px(height * scale))
         };
+        if choosing {
+            for [[x, y], [width, height]] in self.leak_bounds(page) {
+                let edge = 3. / scale;
+                let around = [
+                    [x - edge, y - edge],
+                    [width + 2. * edge, height + 2. * edge],
+                ];
+                let outline = place(around).rounded(px(3.)).border_2();
+                paper = paper.child(outline.border_color(rgb(ALERT)));
+            }
+        }
         for (id, mark) in self.review.marks().iter().enumerate() {
             let checked = self.review.selected(id);
             if mark.page != page || !checked && !choosing {
@@ -1057,6 +1069,7 @@ impl Folium {
                 let n = self.review.selected_count();
                 content = content
                     .gap_2()
+                    .child(self.leaks_section(cx))
                     .child(
                         row().justify_between().child(heading("墨消し候補"))
                             .child(muted(format!("{} 件", self.review.marks().len()))),
