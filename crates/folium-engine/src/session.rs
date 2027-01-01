@@ -93,7 +93,7 @@ pub const LEADING: f64 = 1.4;
 pub const MARGIN: f32 = 24.;
 
 impl Font {
-    fn spec(&self) -> Result<FontSpec> {
+    pub(crate) fn spec(&self) -> Result<FontSpec> {
         match self {
             Self::File(Blob(bytes)) => Ok(FontSpec::embedded(bytes.clone(), 0)),
             Self::Family(name) => self

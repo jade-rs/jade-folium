@@ -17,13 +17,20 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock};
 
 mod audit;
+mod detect;
 mod export;
+mod fonts;
+mod look;
 mod raster;
+mod redact;
 mod replace;
 mod session;
 mod vertical;
 pub use audit::{Audit, Finding, Leak};
+pub use detect::{Candidate, Kind, fold, kinds_in};
 pub use export::Format;
+pub use look::{Fill, Look};
+pub use redact::{Method, Redaction};
 pub use session::{
     Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Ink, LEADING, MARGIN, Mark, Note,
     Picture, Place, Session, Shape, Style, image_size,
@@ -130,10 +137,11 @@ impl Pdf {
             lines: Vec::new(),
             hits: Vec::new(),
         };
+        let doc = self.edit()?;
         for (page, &size) in self.sizes.iter().enumerate() {
             let text = self.doc.text_page(page)?;
             ensure!(text.chars.len() <= 500_000, "ページの文字数が多すぎます");
-            let lines = text_lines(&text, size);
+            let lines = text_lines(&text, size, &drawn_columns(&doc, page));
             index.hits.extend(emails(&text, page, size));
             ensure!(index.hits.len() <= 5000, "メールアドレスの候補が多すぎます");
             index.texts.push(folium_layout::plain_text(&lines));
@@ -145,7 +153,8 @@ impl Pdf {
     /// The text of one page, line by line in reading order.
     pub fn lines(&self, page: usize) -> Result<Vec<Line>> {
         let text = self.doc.text_page(page)?;
-        Ok(text_lines(&text, self.size(page)?))
+        let columns = drawn_columns(&self.edit()?, page);
+        Ok(text_lines(&text, self.size(page)?, &columns))
     }
 
     fn render(&self, page: usize, scale: f32) -> Result<reader_core::Bitmap> {
@@ -181,65 +190,6 @@ impl Pdf {
         raster::png(&self.render(page, side / w.max(h))?)
     }
 
-    fn check(&self, hits: &[Hit]) -> Result<()> {
-        ensure!(!hits.is_empty(), "墨消しする候補を選択してください");
-        for hit in hits {
-            ensure!(
-                inside(hit.bounds, self.size(hit.page)?),
-                "選択した候補の範囲が無効です"
-            );
-        }
-        Ok(())
-    }
-
-    /// Rebuild every page as an image with the areas painted black, then inspect the result.
-    /// Nothing of the original file's structure is copied.
-    pub fn redact(&self, hits: &[Hit]) -> Result<Vec<u8>> {
-        self.check(hits)?;
-        let mut out = raster::Pages::new(&self.sizes)?;
-        for (page, &size) in self.sizes.iter().enumerate() {
-            let mut image = self.render(page, SCALE)?;
-            for hit in hits.iter().filter(|hit| hit.page == page) {
-                raster::fill(&mut image, hit.bounds, size, [0; 3]);
-            }
-            out.add(page, &image)?;
-        }
-        let bytes = out.finish()?;
-        let saved = Self::open(bytes.clone())?;
-        ensure!(
-            saved.sizes == self.sizes,
-            "PDF のページ寸法を保持できませんでした"
-        );
-        saved.verify_redaction(hits)?;
-        Ok(bytes)
-    }
-
-    /// Require pages without text or annotations, and black pixels throughout each area.
-    /// This cannot detect areas nobody selected.
-    pub fn verify_redaction(&self, hits: &[Hit]) -> Result<()> {
-        self.check(hits)?;
-        for (page, &size) in self.sizes.iter().enumerate() {
-            ensure!(
-                self.doc.text_page(page)?.chars.is_empty() && self.doc.annots(page).is_empty(),
-                "{} ページ目に文字または注釈が残っています",
-                page + 1
-            );
-            let mut areas = hits.iter().filter(|hit| hit.page == page).peekable();
-            if areas.peek().is_none() {
-                continue;
-            }
-            let image = self.render(page, SCALE)?;
-            for hit in areas {
-                ensure!(
-                    raster::all_black(&image, hit.bounds, size),
-                    "{} ページ目の墨消し範囲に黒以外の画素があります",
-                    page + 1
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// Put each translated line in its source line's box, in the original's structure.
     /// A page whose content cannot be rewritten makes the copy a set of page images instead.
     pub fn translate(&self, pages: &[&[Line]]) -> Result<Vec<u8>> {
@@ -270,7 +220,7 @@ impl Pdf {
         let bytes = out.finish()?;
         let saved = Self::open(bytes.clone())?;
         ensure!(
-            saved.sizes == self.sizes,
+            same_sizes(&saved.sizes, &self.sizes),
             "PDF のページ寸法を保持できませんでした"
         );
         for (page, lines) in pages.iter().enumerate() {
@@ -346,7 +296,7 @@ impl Pdf {
         let bytes = write(&doc)?;
         let saved = Self::open(bytes.clone())?;
         ensure!(
-            saved.sizes == self.sizes,
+            same_sizes(&saved.sizes, &self.sizes),
             "PDF のページ寸法を保持できませんでした"
         );
         for (page, lines) in pages.iter().enumerate() {
@@ -417,7 +367,7 @@ impl Pdf {
         let bytes = write(&doc)?;
         let saved = Self::open(bytes.clone())?;
         ensure!(
-            saved.sizes == self.sizes
+            same_sizes(&saved.sizes, &self.sizes)
                 && squeeze(&saved.doc.text_page(page)?.text()).contains(&squeeze(text)),
             "編集した文字を保存後の PDF から読み取れません"
         );
@@ -448,6 +398,12 @@ fn from_top([x0, y0, x1, y1]: [f32; 4], [_, height]: [f32; 2]) -> Bounds {
     [[x0, height - y1], [x1 - x0, y1 - y0]]
 }
 
+/// Whether pages have the same sizes. Numbers in a saved PDF are rounded.
+pub fn same_sizes(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
+    let near = |(a, b): (&[f32; 2], &[f32; 2])| (0..2).all(|i| (a[i] - b[i]).abs() < 0.01);
+    a.len() == b.len() && a.iter().zip(b).all(near)
+}
+
 /// `[left, top, right, bottom]` from the top left.
 fn to_top([[x, y], [w, h]]: Bounds, [_, height]: [f32; 2]) -> [f32; 4] {
     [x, height - y - h, x + w, height - y]
@@ -474,8 +430,110 @@ fn is_column([_, [w, h]]: Bounds) -> bool {
     h >= 2.5 * w
 }
 
+/// A line of the page, or a part of one that stands apart, and its characters in the text page.
+struct Cell {
+    line: Line,
+    chars: Vec<usize>,
+}
+
+fn text_lines(text: &TextPage, size: [f32; 2], columns: &[Vec<Rect>]) -> Vec<Line> {
+    cells(text, size, columns)
+        .into_iter()
+        .map(|cell| cell.line)
+        .collect()
+}
+
+/// Columns of vertical text, each as the boxes of its characters from top to bottom. Between
+/// columns that stand close together only the order of drawing tells which characters go on
+/// downwards and which stand side by side.
+fn drawn_columns(doc: &EditDoc, page: usize) -> Vec<Vec<Rect>> {
+    let mut out: Vec<Vec<Rect>> = Vec::new();
+    let mut japanese = Vec::new();
+    // The cell of the last character. A stop from a horizontal font is drawn up and right of it.
+    let mut last: Option<Rect> = None;
+    for run in edit::text::runs(doc, page).unwrap_or_default() {
+        let [x0, y0, x1, y1] = run.rect.map(|v| v as f32);
+        let (em, text) = (run.size as f32, run.text.trim());
+        if text.is_empty() || x1 - x0 > 1.3 * em {
+            continue;
+        }
+        // Some fonts give their characters boxes far higher than the step to the next one.
+        let extra = if text.chars().count() == 1 {
+            (y1 - y0 - em).max(0.) / 2.
+        } else {
+            0.
+        };
+        let drawn = Rect::new(x0, y0 + extra, x1, y1 - extra);
+        let stop = text.chars().all(is_stop);
+        let next = last.and_then(|above| {
+            let gap = y0 - above.y1;
+            if stop
+                && (0. ..=0.85 * em).contains(&(x0 - above.x0))
+                && (-0.85 * em..=-0.4 * em).contains(&gap)
+            {
+                return Some(Rect::new(above.x0, above.y1, above.x1, above.y1 + em));
+            }
+            let centered = (above.x0 + above.x1 - x0 - x1).abs() <= 0.5 * em;
+            (centered && (-0.4 * em..=0.3 * em).contains(&gap)).then_some(drawn)
+        });
+        if next.is_none() {
+            out.push(Vec::new());
+            japanese.push(0);
+        }
+        last = Some(next.unwrap_or(drawn));
+        let (Some(column), Some(count)) = (out.last_mut(), japanese.last_mut()) else {
+            continue;
+        };
+        column.push(drawn);
+        // The editor cannot name the characters of a font that is not embedded.
+        let counted = |c: &char| is_japanese(*c) || *c == '\u{fffd}';
+        *count += text.chars().filter(counted).count();
+    }
+    let mut counts = japanese.into_iter();
+    out.retain(|_| counts.next().is_some_and(|count| count >= 3));
+    out
+}
+
+fn is_japanese(c: char) -> bool {
+    ('\u{3040}'..='\u{9fff}').contains(&c)
+}
+
 /// The page's lines in reading order. A gap wider than the line's height separates table cells.
-fn text_lines(text: &TextPage, size: [f32; 2]) -> Vec<Line> {
+fn cells(text: &TextPage, size: [f32; 2], columns: &[Vec<Rect>]) -> Vec<Cell> {
+    // The place of each character that is part of a drawn column: the column, then the box.
+    let mut places: Vec<Option<(usize, usize)>> = vec![None; text.chars.len()];
+    if !columns.is_empty() {
+        for (place, char) in places.iter_mut().zip(&text.chars) {
+            let r = char.quad.bbox();
+            let (x, y) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
+            let holds = |b: &Rect| b.x0 <= x && x <= b.x1 && b.y0 <= y && y <= b.y1;
+            *place = columns.iter().enumerate().find_map(|(i, column)| {
+                // The boxes of neighbors overlap a little.
+                let far = |b: &Rect| (b.y0 + b.y1 - 2. * y).abs();
+                let boxes = column.iter().enumerate().filter(|(_, b)| holds(b));
+                let nearest = boxes.min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)));
+                nearest.map(|(k, _)| (i, k))
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for (i, _) in columns.iter().enumerate() {
+        let mut chars: Vec<usize> = (0..places.len())
+            .filter(|&c| places[c].is_some_and(|(column, _)| column == i))
+            .collect();
+        chars.sort_by_key(|&c| (places[c], c));
+        let boxes = chars.iter().map(|&c| text.chars[c].quad.bbox());
+        if let Some(bounds) = boxes.reduce(|a, b| a.union(&b)).and_then(|r| clip(r, size)) {
+            out.push(Cell {
+                line: Line {
+                    text: chars.iter().map(|&c| text.chars[c].c).collect(),
+                    bounds: from_top(bounds, size),
+                },
+                chars,
+            });
+        }
+    }
+    let upright = join_columns(out);
     let mut out = Vec::new();
     for line in &text.lines {
         let height = line.bbox.height().min(line.bbox.width());
@@ -483,18 +541,26 @@ fn text_lines(text: &TextPage, size: [f32; 2]) -> Vec<Line> {
         let mut push = |range: std::ops::Range<usize>| {
             let content = text.text_range(range.clone()).trim().to_owned();
             let bounds = text
-                .range_rects(range)
+                .range_rects(range.clone())
                 .into_iter()
                 .reduce(|a, b| a.union(&b))
                 .and_then(|r| clip(r, size));
             if let (false, Some(bounds)) = (content.is_empty(), bounds) {
-                out.push(Line {
-                    text: content,
-                    bounds: from_top(bounds, size),
+                out.push(Cell {
+                    line: Line {
+                        text: content,
+                        bounds: from_top(bounds, size),
+                    },
+                    chars: range.collect(),
                 });
             }
         };
         for i in line.chars.clone() {
+            if places[i].is_some() {
+                push(start..i);
+                start = i + 1;
+                continue;
+            }
             let char = &text.chars[i];
             let gap = char.quad.bbox();
             if char.c == ' ' && gap.width().max(gap.height()) > height {
@@ -511,38 +577,32 @@ fn text_lines(text: &TextPage, size: [f32; 2]) -> Vec<Line> {
         }
         push(start..line.chars.end);
     }
-    in_order(join_columns(out))
+    let mut out = in_order(join_columns(out));
+    out.extend(upright);
+    out
 }
 
 /// Text arrives in the order it is drawn, and an edited line is drawn last. Put a line that was
 /// drawn out of turn next to the one right above or below it.
-fn in_order(lines: Vec<Line>) -> Vec<Line> {
-    // Whether `b` is the next line under `a`.
-    let follows = |a: &Line, b: &Line| {
-        let ([[ax, ay], [aw, ah]], [[bx, by], [bw, bh]]) = (a.bounds, b.bounds);
-        let height = ah.max(bh);
-        !is_column(a.bounds)
-            && !is_column(b.bounds)
-            && (0.6 * height..=3.5 * height).contains(&(ay - by))
-            && (ax - bx).abs() <= 2.3 * height
-            && ax.max(bx) < (ax + aw).min(bx + bw)
-    };
-    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+fn in_order(lines: Vec<Cell>) -> Vec<Cell> {
+    let mut out: Vec<Cell> = Vec::with_capacity(lines.len());
     for line in lines {
-        let [_, y] = line.bounds[0];
-        let slack = line.bounds[1][1] * 0.5;
-        let below = |other: &Line| other.bounds[0][1] < y - slack;
+        let [_, y] = line.line.bounds[0];
+        let slack = line.line.bounds[1][1] * 0.5;
+        let below = |other: &Cell| other.line.bounds[0][1] < y - slack;
         let at = out
             .iter()
-            .rposition(|above| follows(above, &line))
+            .rposition(|above| follows(&above.line, &line.line))
             .map(|i| i + 1)
             .filter(|&i| i < out.len() && out[i..].iter().all(below))
             .or_else(|| {
-                let mut at = out.iter().position(|under| follows(&line, under))?;
+                let mut at = out
+                    .iter()
+                    .position(|under| follows(&line.line, &under.line))?;
                 // The rest of a table row stays to the right.
                 while at > 0
-                    && (out[at - 1].bounds[0][1] - y).abs() <= slack
-                    && out[at - 1].bounds[0][0] > line.bounds[0][0]
+                    && (out[at - 1].line.bounds[0][1] - y).abs() <= slack
+                    && out[at - 1].line.bounds[0][0] > line.line.bounds[0][0]
                 {
                     at -= 1;
                 }
@@ -553,6 +613,17 @@ fn in_order(lines: Vec<Line>) -> Vec<Line> {
     out
 }
 
+/// Whether `b` is the next line under `a`.
+fn follows(a: &Line, b: &Line) -> bool {
+    let ([[ax, ay], [aw, ah]], [[bx, by], [bw, bh]]) = (a.bounds, b.bounds);
+    let height = ah.max(bh);
+    !is_column(a.bounds)
+        && !is_column(b.bounds)
+        && (0.6 * height..=3.5 * height).contains(&(ay - by))
+        && (ax - bx).abs() <= 2.3 * height
+        && ax.max(bx) < (ax + aw).min(bx + bw)
+}
+
 fn is_stop(c: char) -> bool {
     matches!(c, '、' | '。' | '，' | '．')
 }
@@ -560,22 +631,23 @@ fn is_stop(c: char) -> bool {
 /// Vertical text arrives as one line per character, top to bottom. Join each column.
 /// Its cells touch, while the lines of horizontal text leave a gap between them. A comma or a
 /// full stop drawn from a horizontal font sits up and right of its cell.
-fn join_columns(lines: Vec<Line>) -> Vec<Line> {
-    let mut out: Vec<Line> = Vec::new();
+fn join_columns(cells: Vec<Cell>) -> Vec<Cell> {
+    let mut out: Vec<Cell> = Vec::new();
     let mut em = 0.;
-    for line in lines {
+    for Cell { line, chars } in cells {
         let [[x, y], [w, h]] = line.bounds;
-        if let Some(column) = out.last_mut() {
+        if let Some(cell) = out.last_mut() {
+            let column = &mut cell.line;
             let [[left, bottom], [width, height]] = column.bounds;
             let gap = bottom - (y + h);
-            let japanese =
-                |text: &str| text.chars().any(|c| ('\u{3040}'..='\u{9fff}').contains(&c));
+            let japanese = |text: &str| text.chars().any(is_japanese);
             let mark = line.text.chars().count() == 1 && line.text.ends_with(is_stop);
             if mark
                 && (0. ..=0.85 * em).contains(&(x - left))
                 && (-0.85 * em..=-0.4 * em).contains(&gap)
             {
                 column.text.push_str(&line.text);
+                cell.chars.extend(chars);
                 column.bounds = [[left, bottom - em], [width, height + em]];
                 continue;
             }
@@ -587,12 +659,13 @@ fn join_columns(lines: Vec<Line>) -> Vec<Line> {
                 let right = (left + width).max(x + w);
                 let left = left.min(x);
                 column.text.push_str(&line.text);
+                cell.chars.extend(chars);
                 column.bounds = [[left, y], [right - left, bottom + height - y]];
                 continue;
             }
         }
         em = w.min(h);
-        out.push(line);
+        out.push(Cell { line, chars });
     }
     out
 }

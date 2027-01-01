@@ -77,7 +77,8 @@ fn redact_one_address_and_preserve_the_original() -> Result<()> {
     save(&doc.source, &copy, &ids)?;
     let result = Document::open(copy)?;
     assert_eq!(result.index.pages, 2);
-    assert!(result.index.texts.iter().all(String::is_empty));
+    assert_eq!(result.index.hits, doc.index.hits[1..]);
+    assert!(result.index.texts[0].contains("120,000"));
     for (page, y) in [330, 210].into_iter().enumerate() {
         let number = (page + 1).to_string();
         let crop = Command::new("pdftoppm")
@@ -166,22 +167,18 @@ fn inspect_ruri_and_ocr_redactions() -> Result<()> {
     let doc = sample(dir.path())?;
     let book = Book::open(&doc.path)?;
     let mut review = Redactions::new(&book);
-    review.toggle(1);
-    let hits = book.suggest_redactions()?;
-    assert_eq!(review.add(hits.clone()), 4);
-    assert_eq!(review.add(hits), 0);
-    assert_eq!(review.export().unwrap(), vec![doc.index.hits[1].clone()]);
-    let id = review
-        .hits()
-        .iter()
-        .position(|h| h.text.contains("株式会社青葉"))
-        .unwrap();
-    review.toggle(id);
+    review.select(book.mark_words("@example.com")?);
+    assert_eq!(review.selected_count(), 2);
+    let suggestions = book.suggest_redactions()?;
+    review.add(suggestions.clone());
+    assert_eq!(review.add(suggestions), 0);
+    assert_eq!(review.selected_count(), 2);
+    review.select(book.mark_words("株式会社青葉")?);
     let selected = review.export().unwrap();
     let copy = dir.path().join("private.pdf");
     let report = save_masks(&doc.source, &copy, &selected)?;
     assert_eq!(report.pages, 2);
-    assert_eq!(report.masks, 2);
+    assert_eq!(report.masks, selected.len());
     let mut scan = Book::open(copy)?;
     assert_eq!(inspect_masks(&scan.document().source, &selected)?, report);
     assert!(scan.find("契約").is_empty());
@@ -189,14 +186,70 @@ fn inspect_ruri_and_ocr_redactions() -> Result<()> {
     assert!(scan.find("青葉").is_empty());
     assert!(scan.find("billing").is_empty());
     assert_eq!(scan.find("120,000").len(), 1);
-    let suggestions = scan.suggest_redactions()?;
-    assert!(suggestions.iter().any(|hit| hit.text.contains("120,000")));
-    assert!(suggestions.iter().any(|hit| hit.text.contains("contact")));
+    let mut review = Redactions::new(&scan);
+    review.select(scan.suggest_redactions()?);
+    assert!(review.marks().iter().any(|m| m.text.contains("120,000")));
+    let suggestions = review.export().unwrap();
     let copy = dir.path().join("second.pdf");
     save_masks(&scan.document().source, &copy, &suggestions)?;
     assert_eq!(
         inspect_masks(&std::fs::read(copy)?, &suggestions)?.masks,
         suggestions.len()
     );
+    Ok(())
+}
+
+#[test]
+fn choose_marks_by_kind_word_and_area() -> Result<()> {
+    use folium::{Book, Group, Redactions, pdf::Kind};
+    let dir = tempfile::tempdir()?;
+    let book = Book::open(sample(dir.path())?.path)?;
+    let mut review = Redactions::new(&book);
+    assert!(review.export().is_none());
+
+    let email = Group::Kind(Kind::Email);
+    let count = |review: &Redactions, group| {
+        let groups = review.groups();
+        groups
+            .iter()
+            .find(|g| g.0 == group)
+            .map_or(0, |g| g.1.len())
+    };
+    assert_eq!(count(&review, email), 2);
+    review.toggle_group(email);
+    assert_eq!(review.selected_count(), 2);
+
+    // A searched word that is already a candidate is selected and not listed again.
+    let address = review
+        .marks()
+        .iter()
+        .find(|m| m.group == email)
+        .unwrap()
+        .text
+        .clone();
+    review.toggle_group(email);
+    review.select(book.mark_words(&address)?);
+    assert_eq!(
+        (review.selected_count(), count(&review, Group::Words)),
+        (1, 0)
+    );
+
+    // Half a word drawn over still removes all of its characters.
+    let [[left, bottom], [width, height]] = review.export().unwrap()[0].bounds;
+    let page = review.export().unwrap()[0].page;
+    let drawn = book.mark_area(
+        page,
+        [
+            [left + 1., bottom + height * 0.4],
+            [width - 2., height * 0.2],
+        ],
+    )?;
+    assert!(drawn.areas[0][1][1] >= height * 0.7);
+
+    let copy = dir.path().join("copy.pdf");
+    folium::pdf::save_masks(&book.document().source, &copy, &review.export().unwrap())?;
+    let copy = Book::open(copy)?;
+    assert!(copy.mark_words(&address)?.is_empty());
+    assert!(!copy.mark_words("120,000")?.is_empty());
     Ok(())
 }

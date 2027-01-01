@@ -262,6 +262,201 @@ fn a_japanese_paragraph_is_broken_again_by_the_rules_of_the_language() {
 }
 
 #[test]
+fn a_name_spread_over_its_field_is_found() {
+    let mut s = Session::open(blank()).unwrap();
+    for (x, text) in [
+        (100., "氏名"),
+        (200., "山"),
+        (236., "田"),
+        (272., "太"),
+        (308., "郎"),
+    ] {
+        s.apply(Edit::AddText {
+            page: 0,
+            bounds: [[x, 500.], [40., 20.]],
+            text: text.into(),
+            style: Style {
+                size: 12.,
+                ..Style::default()
+            },
+        })
+        .unwrap();
+    }
+    let found = s.view().find("山田太郎").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].areas.len(), 4);
+}
+
+fn placed(texts: &[(Bounds, &str, bool)]) -> Session {
+    let mut s = Session::open(blank()).unwrap();
+    for &(bounds, text, vertical) in texts {
+        s.apply(Edit::AddText {
+            page: 0,
+            bounds,
+            text: text.into(),
+            style: Style {
+                size: 12.,
+                vertical,
+                ..Style::default()
+            },
+        })
+        .unwrap();
+    }
+    s
+}
+
+#[test]
+fn a_word_goes_on_in_the_next_line_only_when_it_is_close() {
+    let s = placed(&[
+        // A note in two short lines, the second of which starts further left.
+        ([[130., 700.], [60., 20.]], "所管は内閣", false),
+        ([[100., 685.], [60., 20.]], "府の一課", false),
+        ([[100., 500.], [60., 20.]], "所管は財務", false),
+        ([[100., 300.], [60., 20.]], "省の一課", false),
+    ]);
+    assert_eq!(s.view().find("内閣府").unwrap().len(), 1);
+    assert!(s.view().find("財務省").unwrap().is_empty());
+}
+
+/// Two columns whose font says its characters are 1.45 em high, so their boxes overlap.
+#[test]
+fn a_word_is_found_in_a_column_of_characters_with_high_boxes() {
+    let mut content = String::from("BT /F 9 Tf ");
+    for (x, column) in [(100, "所管は内閣府の担当課"), (90, "別の列がすぐ横に続く")]
+    {
+        for (row, c) in column.chars().enumerate() {
+            let y = 700 - 9 * row;
+            content += &format!("1 0 0 1 {x} {y} Tm <{:04x}> Tj ", u32::from(c));
+        }
+    }
+    content += "ET";
+    let stream = format!(
+        "<< /Length {} >> stream\n{content}\nendstream",
+        content.len()
+    );
+    let bytes = objects_to_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 800] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>",
+        &stream,
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Tall /Encoding /UniJIS-UCS2-H /DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Tall /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /DW 1000 /FontDescriptor 7 0 R >>",
+        "<< /Type /FontDescriptor /FontName /Tall /Flags 4 /FontBBox [0 -350 1000 1100] /ItalicAngle 0 /Ascent 1100 /Descent -350 /CapHeight 700 /StemV 80 >>",
+    ]);
+    let found = Pdf::open(bytes).unwrap().find("内閣府").unwrap();
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn a_white_box_has_no_line_around_it_and_a_small_one_no_label() {
+    let pdf = Pdf::open(blank()).unwrap();
+    let hit = |side: f32| Hit {
+        page: 0,
+        text: String::new(),
+        bounds: [[100., 500.], [side, side]],
+    };
+    let look = Look {
+        fill: Fill::White,
+        label: "非開示".into(),
+    };
+    let done = pdf.redact_with(&[hit(4.)], false, &look).unwrap();
+    assert_eq!((done.method, done.labels), (Method::Removed, 0));
+    let plain = Look {
+        label: String::new(),
+        ..look
+    };
+    let done = pdf.redact_with(&[hit(50.)], false, &plain).unwrap();
+    let saved = Pdf::open(done.bytes).unwrap();
+    assert!(saved.page_image(0).unwrap() == pdf.page_image(0).unwrap());
+}
+
+#[test]
+fn boxes_have_a_color_and_a_reason_and_nothing_else() {
+    let s = placed(&[
+        (
+            [[100., 700.], [300., 20.]],
+            "担当者の山田太郎が確認した",
+            false,
+        ),
+        ([[440., 520.], [14., 160.]], "代表取締役見本山花子", true),
+        ([[100., 500.], [300., 20.]], "この行は残る", false),
+    ]);
+    let pdf = s.view();
+    let hits: Vec<_> = ["山田太郎", "見本山花子"]
+        .iter()
+        .flat_map(|name| pdf.find(name).unwrap())
+        .flat_map(|found| found.areas)
+        .map(|bounds| Hit {
+            page: 0,
+            text: String::new(),
+            bounds,
+        })
+        .collect();
+    for fill in [Fill::Black, Fill::Gray, Fill::White] {
+        for as_images in [false, true] {
+            let look = Look {
+                fill,
+                label: "非開示".into(),
+            };
+            let done = pdf.redact_with(&hits, as_images, &look).unwrap();
+            assert_eq!((done.reason, done.labels), (None, 2));
+            let text = Pdf::open(done.bytes)
+                .unwrap()
+                .index()
+                .unwrap()
+                .texts
+                .remove(0);
+            assert_eq!(text.matches("非開示").count(), 2, "{text}");
+            assert!(!text.contains("太郎") && !text.contains("花子"), "{text}");
+            assert_eq!(text.contains("この行は残る"), !as_images, "{text}");
+        }
+    }
+    let long = Look {
+        label: "理由".repeat(20),
+        ..Look::default()
+    };
+    assert!(pdf.redact_with(&hits, false, &long).is_err());
+}
+
+/// The columns are so close that characters side by side look like lines.
+#[test]
+fn a_name_in_columns_that_stand_close_together_is_found() {
+    let mut s = Session::open(blank()).unwrap();
+    let columns = [
+        "東京都見本市架空町一",
+        "代表取締役見本山花子",
+        "左記のとおりであります",
+    ];
+    for (x, text) in [440., 427.9, 415.8].into_iter().zip(columns) {
+        s.apply(Edit::AddText {
+            page: 0,
+            bounds: [[x, 520.], [14., 160.]],
+            text: text.into(),
+            style: Style {
+                size: 12.,
+                vertical: true,
+                ..Style::default()
+            },
+        })
+        .unwrap();
+    }
+    let lines = s.view().index().unwrap().lines.remove(0);
+    let texts: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, columns);
+    let found = s.view().find("見本山花子").unwrap();
+    assert_eq!(found.len(), 1);
+    let [[_, _], [w, h]] = found[0].areas[0];
+    assert!(w < 14. && h > 50., "one column: {:?}", found[0].areas);
+    let hit = Hit {
+        page: 0,
+        text: String::new(),
+        bounds: found[0].areas[0],
+    };
+    let done = s.view().redact(&[hit]).unwrap();
+    assert_eq!((done.method, done.reason), (Method::Removed, None));
+}
+
+#[test]
 fn vertical_text_is_set_found_and_changed_as_columns() {
     let mut s = Session::open(blank()).unwrap();
     let style = Style {

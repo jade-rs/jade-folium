@@ -2,7 +2,10 @@
 use anyhow::{Context, Result, anyhow, ensure};
 mod review;
 use folium_engine::Pdf;
-pub use folium_engine::{Audit, Finding, Hit, Index, Leak};
+pub use folium_engine::{
+    Audit, Bounds, Candidate, Fill, Finding, Hit, Index, Kind, Leak, Look, Method, fold, kinds_in,
+    same_sizes,
+};
 use folium_layout::Line;
 pub use review::Review;
 use sha2::{Digest, Sha256};
@@ -17,6 +20,8 @@ use std::{
 pub struct Document {
     pub path: PathBuf,
     pub index: Index,
+    /// Words in the text that a redaction usually has to cover.
+    pub candidates: Vec<Candidate>,
     pub source: Arc<Vec<u8>>,
 }
 
@@ -65,10 +70,11 @@ impl Document {
     /// The path labels the document. All PDF operations use this snapshot.
     pub fn from_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<Self> {
         Self::check_size(&bytes)?;
-        let index = run(&bytes, Pdf::index)?;
+        let (index, candidates) = run(&bytes, |pdf| Ok((pdf.index()?, pdf.candidates()?)))?;
         Ok(Self {
             path,
             index,
+            candidates,
             source: Arc::new(bytes),
         })
     }
@@ -103,7 +109,7 @@ pub fn save(bytes: &[u8], path: &Path, ids: &[usize]) -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         pdf.redact(&selected)
     })?;
-    write_new(path, &output)
+    write_new(path, &output.bytes)
 }
 
 pub fn translated_pdf(bytes: &[u8], pages: &[&[Line]]) -> Result<Vec<u8>> {
@@ -124,23 +130,41 @@ pub fn audit(bytes: &[u8]) -> Result<Audit> {
     run(bytes, Pdf::audit)
 }
 
+/// For each of the words, the places where it appears.
+pub fn find_words(bytes: &[u8], words: &[String]) -> Result<Vec<Vec<Candidate>>> {
+    run(bytes, |pdf| pdf.find_each(words))
+}
+
+/// The areas as a redaction paints them: grown to hold the characters they cut through.
+pub fn cover(bytes: &[u8], hits: &[Hit]) -> Result<Vec<Hit>> {
+    run(bytes, |pdf| pdf.cover(hits))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inspection {
     pub pages: usize,
     pub masks: usize,
 }
 
-/// Rasterize selected PDF rectangles and inspect the rendered result before writing a new file.
+/// Remove what is in the selected rectangles, and inspect the result before writing a new file.
 pub fn save_masks(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<Inspection> {
-    Ok(save_with_report(bytes, path, hits)?.inspection)
+    Ok(save_with_report(bytes, path, hits, false, &Look::default())?.inspection)
 }
 
-/// Receipt for a successfully inspected export. Only the output digest and counts are retained.
+/// Receipt for a successfully inspected export. It holds the output's digest, counts and page
+/// numbers, and none of the document's text.
 #[derive(Clone, Debug)]
 pub struct RemovalReport {
     inspection: Inspection,
     sha256: String,
     masks_by_page: Vec<usize>,
+    method: Method,
+    reason: Option<String>,
+    elsewhere: Vec<usize>,
+    unseen: Vec<usize>,
+    fill: Fill,
+    /// How many boxes hold the label, if one was asked for.
+    labels: Option<usize>,
 }
 
 impl RemovalReport {
@@ -148,37 +172,88 @@ impl RemovalReport {
         &self.inspection
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let report = serde_json::json!({
-            "version": 1,
+    /// Whether the text around the areas can still be searched and copied.
+    pub fn keeps_text(&self) -> bool {
+        self.method == Method::Removed
+    }
+
+    /// How many boxes are too small for the label.
+    pub fn unlabeled(&self) -> usize {
+        let masks = self.inspection.masks;
+        self.labels.map_or(0, |labels| masks.saturating_sub(labels))
+    }
+
+    /// Why the pages became images although that was not asked for.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+
+    /// Zero-based pages where a removed word can still be read outside the areas.
+    pub fn elsewhere(&self) -> &[usize] {
+        &self.elsewhere
+    }
+
+    /// Zero-based pages with text outside the areas that can be copied but not seen.
+    pub fn unseen(&self) -> &[usize] {
+        &self.unseen
+    }
+
+    /// Counts, page numbers from 1, and the output's digest.
+    pub fn to_json(&self) -> serde_json::Value {
+        let from_one = |pages: &[usize]| pages.iter().map(|page| page + 1).collect::<Vec<_>>();
+        serde_json::json!({
+            "version": 2,
             "kind": "folium.removal",
             "output_sha256": self.sha256,
+            "method": self.method,
+            "reason": self.reason,
             "pages": self.inspection.pages,
             "masks": self.inspection.masks,
             "masks_by_page": self.masks_by_page,
+            "fill": self.fill,
+            "labels": self.labels,
             "checks": {
                 "page_dimensions_preserved": true,
-                "text_layer_absent": true,
-                "annotations_absent": true,
-                "selected_regions_black": true
+                "selected_regions_without_original_text": true,
+                "selected_regions_without_annotations": true,
+                "selected_regions_filled": true,
+                "properties_and_attachments_removed": true,
+                "unselected_text_preserved": self.keeps_text(),
+                "text_layer_absent": !self.keeps_text() && self.labels.unwrap_or(0) == 0
             },
+            "pages_with_removed_words_elsewhere": from_one(&self.elsewhere),
+            "pages_with_unseen_text": from_one(&self.unseen),
             "missed_content_assessed": false
-        });
-        persist_new(path, &serde_json::to_vec_pretty(&report)?, "json")
+        })
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        persist_new(path, &serde_json::to_vec_pretty(&self.to_json())?, "json")
     }
 }
 
-/// Return a report tied to the exact PDF bytes inspected and persisted.
-pub fn save_with_report(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<RemovalReport> {
-    let (pages, pdf) = run(bytes, |pdf| Ok((pdf.sizes().len(), pdf.redact(hits)?)))?;
+/// Return a report tied to the exact PDF bytes inspected and persisted. `as_images` turns every
+/// page into an image, which also drops everything nobody can see.
+pub fn save_with_report(
+    bytes: &[u8],
+    path: &Path,
+    hits: &[Hit],
+    as_images: bool,
+    look: &Look,
+) -> Result<RemovalReport> {
+    let (pages, done) = run(bytes, |pdf| {
+        Ok((pdf.sizes().len(), pdf.redact_with(hits, as_images, look)?))
+    })?;
     let mut masks_by_page = vec![0; pages];
     for hit in hits {
         *masks_by_page
             .get_mut(hit.page)
             .context("検査のページ数が不正です")? += 1;
     }
-    let sha256 = format!("{:x}", Sha256::digest(&pdf));
-    write_new(path, &pdf)?;
+    let sha256 = format!("{:x}", Sha256::digest(&done.bytes));
+    write_new(path, &done.bytes)?;
+    let mut unseen: Vec<usize> = done.unseen.iter().map(|(page, _)| *page).collect();
+    unseen.dedup();
     Ok(RemovalReport {
         inspection: Inspection {
             pages,
@@ -186,10 +261,16 @@ pub fn save_with_report(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<Remov
         },
         sha256,
         masks_by_page,
+        method: done.method,
+        reason: done.reason,
+        elsewhere: done.elsewhere,
+        unseen,
+        fill: look.fill,
+        labels: (!look.label.trim().is_empty()).then_some(done.labels),
     })
 }
 
-/// Check for text and annotations on all pages and black pixels at every supplied mask.
+/// Check that every supplied mask is black and holds no text, not even a label, and no annotation.
 /// This cannot detect missed regions or prove that arbitrary input lacks hidden objects.
 pub fn inspect_masks(output: &[u8], hits: &[Hit]) -> Result<Inspection> {
     let pages = run(output, |pdf| {
