@@ -712,3 +712,135 @@ fn a_name_inside_a_removed_line_is_looked_for_too() {
     let done = doc.redact(&[area(0, 50., 690., 400., 30.)]).unwrap();
     assert_eq!((done.method, done.elsewhere), (Method::Removed, vec![1]));
 }
+
+#[test]
+fn letters_that_reach_into_an_area_from_the_next_line_do_not_make_images() {
+    let content = [
+        text(60, 718, "gypsy gypsy gypsy"),
+        text(60, 700, "keep secret keep"),
+        text(60, 682, "HIGH HIGH HIGH"),
+    ]
+    .concat();
+    let doc = Pdf::open(pdf(&[(A4, &content)], &[], "")).unwrap();
+    let bounds = doc.find("secret").unwrap()[0].areas[0];
+    let hit = Hit {
+        page: 0,
+        text: String::new(),
+        bounds,
+    };
+    let done = doc.redact(&[hit]).unwrap();
+    assert_eq!((done.method, done.reason), (Method::Removed, None));
+    let text = Pdf::open(done.bytes).unwrap().index().unwrap().texts;
+    assert_eq!(text[0].matches("gypsy").count(), 3);
+    assert_eq!(text[0].matches("HIGH").count(), 3);
+    assert!(!text[0].contains("secret"));
+}
+
+/// Each removed word moves what follows it in its string a little.
+#[test]
+fn the_boxes_stay_on_the_gaps_of_a_line_that_loses_many_words() {
+    let line = "(the) i the l the i the l (the) i the";
+    let content = text(60, 700, &line.replace('(', "\\(").replace(')', "\\)"));
+    let doc = Pdf::open(pdf(&[(A4, &content)], &[], "")).unwrap();
+    let hits: Vec<_> = doc
+        .find("the")
+        .unwrap()
+        .iter()
+        .map(|found| Hit {
+            page: 0,
+            text: String::new(),
+            bounds: found.areas[0],
+        })
+        .collect();
+    assert_eq!(hits.len(), 6);
+    let done = doc.redact(&hits).unwrap();
+    assert_eq!((done.method, done.reason), (Method::Removed, None));
+    let text = Pdf::open(done.bytes).unwrap().index().unwrap().texts;
+    let rest: String = text[0].split_whitespace().collect();
+    assert_eq!(rest, line.replace("the", "").replace(' ', ""));
+}
+
+#[test]
+fn layers_go_and_what_they_hide_is_not_brought_out() {
+    let content = format!(
+        "{}/OC /L BDC {}EMC\n",
+        text(60, 700, "Buyer Tanaka"),
+        text(60, 400, "Draft price")
+    );
+    let page = format!("{A4}/Resources<</Font<</F 3 0 R>>/Properties<</L 6 0 R>>>>");
+    let redacted = |config: &str| {
+        let layer = "<</Type/OCG/Name(Secret plan)>>";
+        let mut bytes = pdf(&[(&page, &content)], &[layer], "");
+        let before = String::from_utf8_lossy(&bytes);
+        let prev = before.split("startxref\n").nth(1).unwrap();
+        let prev = prev.lines().next().unwrap().to_owned();
+        let at = bytes.len() + 1;
+        let catalog = format!(
+            "\n1 0 obj\n<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[6 0 R]/D<<{config}>>>>>>\nendobj\n"
+        );
+        bytes.extend(catalog.as_bytes());
+        let xref = bytes.len();
+        let end = format!(
+            "xref\n1 1\n{at:010} 00000 n \ntrailer<</Size 8/Root 1 0 R/Info 7 0 R/Prev {prev}>>\nstartxref\n{xref}\n%%EOF"
+        );
+        bytes.extend(end.as_bytes());
+        let doc = Pdf::open(bytes).unwrap();
+        doc.redact(&[area(0, 110., 690., 100., 30.)]).unwrap()
+    };
+    let shown = redacted("/Order[6 0 R]");
+    assert_eq!((shown.method, shown.reason), (Method::Removed, None));
+    let all = unpacked(&shown.bytes);
+    assert!(
+        all.contains("Draft price") && !all.contains("Secret plan"),
+        "{all}"
+    );
+    let hidden = redacted("/OFF[6 0 R]");
+    assert_eq!(hidden.method, Method::Flattened);
+    let all = unpacked(&hidden.bytes);
+    assert!(!all.contains("Draft") && !all.contains("Secret plan"));
+}
+
+/// The same image, an object of its own, lies on one page's text and under another's.
+#[test]
+fn audit_finds_text_under_an_image_that_pages_share() {
+    let page = format!("{A4}/Resources<</Font<</F 3 0 R>>/XObject<</I 10 0 R/G 11 0 R>>>>");
+    let image = "q 160 0 0 30 50 590 cm /I Do Q\n";
+    let inline = "q 160 0 0 30 50 390 cm BI /W 4 /H 2 /CS /G /BPC 8 /F /AHx ID \
+                  40A060C0B050D070> EI Q\n";
+    let [over, under, form] = [
+        format!(
+            "{}{image}{}{inline}",
+            text(60, 600, "Hanako"),
+            text(60, 400, "Yamada")
+        ),
+        format!("{image}{}", text(60, 600, "Caption")),
+        format!("{}/G Do\n", text(60, 600, "Tanaka")),
+    ];
+    let group = format!(
+        "<</Type/XObject/Subtype/Form/BBox[0 0 595 842]/Resources<</XObject<</I 10 0 R>>>>/Length {}>>stream\n{image}\nendstream",
+        image.len()
+    );
+    let doc = Pdf::open(pdf(
+        &[(&page, &over), (&page, &under), (&page, &form)],
+        &[&scan(8, 8), &group],
+        "",
+    ))
+    .unwrap();
+    let mut found: Vec<_> = doc
+        .audit()
+        .unwrap()
+        .findings
+        .into_iter()
+        .map(|f| (f.page, f.kind, f.text))
+        .collect();
+    found.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+    let covered = |page, text: &str| (Some(page), Leak::CoveredText, text.to_owned());
+    assert_eq!(
+        found,
+        [
+            covered(0, "Hanako"),
+            covered(0, "Yamada"),
+            covered(2, "Tanaka")
+        ]
+    );
+}

@@ -167,20 +167,38 @@ impl Pdf {
             let size = self.size(hit.page)?;
             let picked = rect(hit.bounds, size);
             let text = self.doc.text_page(hit.page)?;
-            let area = text
-                .chars
-                .iter()
-                .filter(|c| visible(c))
-                .map(|c| c.quad.bbox())
-                .filter(|glyph| share(glyph, &picked) >= SHARE || contains(&picked, middle(glyph)))
-                .fold(picked, |area, glyph| area.union(&glyph));
+            let glyphs = text.chars.iter().filter(|c| visible(c));
+            let (chosen, others): (Vec<Rect>, Vec<Rect>) =
+                glyphs.map(|c| c.quad.bbox()).partition(|glyph| {
+                    share(glyph, &picked) >= SHARE || contains(&picked, middle(glyph))
+                });
+            let all = chosen.iter().fold(picked, |area, glyph| area.union(glyph));
             // An edge that is already whole must not move when the area is covered again.
-            let area = Rect::new(
-                (area.x0 + 0.01).floor(),
-                (area.y0 + 0.01).floor(),
-                (area.x1 - 0.01).ceil(),
-                (area.y1 - 0.01).ceil(),
+            let mut area = Rect::new(
+                (all.x0 + 0.01).floor(),
+                (all.y0 + 0.01).floor(),
+                (all.x1 - 0.01).ceil(),
+                (all.y1 - 0.01).ceil(),
             );
+            // A narrow letter beside the word can have its center in the last fraction of a point.
+            let takes = |area: &Rect| {
+                let area = area.inflate(0.1, 0.1);
+                others.iter().any(|glyph| contains(&area, middle(glyph)))
+            };
+            if takes(&area) && !takes(&all) {
+                for (from, to) in [(area.x0, area.x0 + 1.), (area.x1, area.x1 - 1.)] {
+                    let less = if from == area.x0 {
+                        Rect { x0: to, ..area }
+                    } else {
+                        Rect { x1: to, ..area }
+                    };
+                    let whole = chosen.iter().all(|glyph| contains(&less, middle(glyph)));
+                    if whole && !takes(&less) {
+                        area = less;
+                        break;
+                    }
+                }
+            }
             let area = clip(area, size).context("選択した候補の範囲が無効です")?;
             out.push(Hit {
                 bounds: from_top(area, size),
@@ -281,12 +299,21 @@ impl Pdf {
         fonts::forget(&mut doc, &before, &after)?;
         let bare = self.reopen(&write(&doc)?)?;
         // Before a box is drawn over them, the areas have to be empty.
+        let mut kept = BTreeMap::new();
         for (&page, areas) in &pages {
             bare.check_empty(page, areas)?;
+            kept.insert(page, same_text(&flat, &bare, page, areas)?);
         }
+        let hits: Vec<Hit> = hits
+            .iter()
+            .map(|hit| Hit {
+                bounds: follow(hit.bounds, &kept[&hit.page], self.sizes[hit.page]),
+                ..hit.clone()
+            })
+            .collect();
 
         let mut doc = bare.edit()?;
-        for (&page, areas) in &pages {
+        for (&page, areas) in &self.by_page(&hits)? {
             let size = self.sizes[page];
             let items = areas
                 .iter()
@@ -296,15 +323,22 @@ impl Pdf {
         }
         let bytes = write(&doc)?;
         let saved = self.reopen(&bytes)?;
-        saved.verify(hits, fill)?;
+        saved.verify(&hits, fill)?;
         for (page, &size) in self.sizes.iter().enumerate() {
             let none = Vec::new();
             let areas = pages.get(&page).unwrap_or(&none);
-            let moved = same_text(&flat, &saved, page, areas)?;
+            let moved = same_text(&flat, &saved, page, areas)?
+                .into_iter()
+                .filter(|(from, to)| shift(from, to).iter().any(|by| by.abs() > 0.005))
+                .flat_map(|(from, to)| [from, to])
+                .map(|r| from_top([r.x0, r.y0, r.x1, r.y1], size));
+            let boxes = hits.iter().filter(|hit| hit.page == page);
             // Ink can stand out of the box a font gives its character.
             let near = areas
                 .iter()
-                .chain(&moved)
+                .copied()
+                .chain(boxes.map(|hit| hit.bounds))
+                .chain(moved)
                 .map(|[[x, y], [w, h]]| [[x - 3., y - 3.], [w + 6., h + 6.]])
                 .collect::<Vec<_>>();
             let scale = if areas.is_empty() { 1. } else { SCALE };
@@ -340,7 +374,7 @@ impl Pdf {
         Ok(Redaction {
             method: Method::Removed,
             reason: None,
-            areas: hits.to_vec(),
+            areas: hits,
             elsewhere,
             unseen: unseen.collect(),
             labels: 0,
@@ -363,6 +397,7 @@ impl Pdf {
             strip_xmp: true,
         })?;
         plain_masks(&mut doc);
+        show_layers(&mut doc);
         for page in doc.pages() {
             let mut dict = doc.get_dict(page).context("PDF のページを読み取れません")?;
             for key in ["Metadata", "PieceInfo", "AA", "AF", "Thumb"] {
@@ -384,6 +419,9 @@ impl Pdf {
             // Describes images and annotations that may be gone, and leads to their originals.
             "StructTreeRoot",
             "MarkInfo",
+            "OCProperties",
+            // The rights that a signature gives end with the first change to the file.
+            "Perms",
         ] {
             catalog.remove(key.as_bytes());
         }
@@ -481,7 +519,11 @@ impl Pdf {
         }
         let image = self.render(page, SCALE)?;
         let frames: Vec<Rect> = under.iter().map(|p| frame(p.quad)).collect();
-        ensure!(blank(&image, &areas, &frames), failed());
+        // A letter that stays can reach into an area from beside it, and out of its own box.
+        let text = self.doc.text_page(page)?;
+        let letters = text.chars.iter().filter(|c| visible(c));
+        let letters: Vec<Rect> = letters.map(|c| c.quad.bbox()).collect();
+        ensure!(blank(&image, &areas, &frames, &letters), failed());
         Ok(())
     }
 }
@@ -521,12 +563,20 @@ impl Samples<'_> {
     }
 }
 
-fn blank(image: &Bitmap, areas: &[Rect], frames: &[Rect]) -> bool {
+fn blank(image: &Bitmap, areas: &[Rect], frames: &[Rect], letters: &[Rect]) -> bool {
     let near = |r: &Rect, [x, y]: [f32; 2], by: f32| contains(&r.inflate(by, by), [x, y]);
     let stride = image.width as usize * 4;
     areas.iter().all(|area| {
         // The pixels along the edge mix with what is next to them.
         let area = area.inflate(-1., -1.);
+        // Some fonts have boxes far higher than their letters, so the middle has no exception.
+        let margin = 0.3 * area.width().min(area.height());
+        let core = area.inflate(-margin, -margin);
+        let letters: Vec<_> = letters
+            .iter()
+            .map(|r| r.inflate(0.2 * r.height(), 0.2 * r.height()))
+            .filter(|letter| !letter.intersect(&area).is_empty())
+            .collect();
         let range = |from: f32, to: f32, max: u32| {
             (from * SCALE).ceil().max(0.) as usize
                 ..((to * SCALE).floor() as usize).min(max as usize)
@@ -539,66 +589,118 @@ fn blank(image: &Bitmap, areas: &[Rect], frames: &[Rect]) -> bool {
                     || frames.iter().any(|f| {
                         near(f, at, 1.) && (!near(f, at, -1.) || pixel.iter().all(|&c| c <= 8))
                     })
+                    || !contains(&core, at) && letters.iter().any(|letter| contains(letter, at))
             })
         })
     })
 }
 
-/// Require the characters outside the areas to be the ones that were there, and return where
-/// the ones that moved were and are now. The gap a removed word leaves in its string is rounded
-/// up to a quarter of the letter size, because its exact width would tell what the word was. The
-/// letters that follow in the string move along the line by that much, and by no more.
-fn same_text(before: &Pdf, after: &Pdf, page: usize, areas: &[Bounds]) -> Result<Vec<Bounds>> {
+/// How far a character moved to the right and down.
+fn shift(from: &Rect, to: &Rect) -> [f32; 2] {
+    [to.x0 - from.x0, to.y0 - from.y0]
+}
+
+/// Require the characters outside the areas to be all there is now, and return where each was and
+/// is. The gap a removed word leaves in its string is rounded up to a quarter of the letter size,
+/// because its exact width would tell what the word was. The letters that follow in the string
+/// move along the line by that much for each area, and by no more.
+fn same_text(
+    before: &Pdf,
+    after: &Pdf,
+    page: usize,
+    areas: &[Bounds],
+) -> Result<Vec<(Rect, Rect)>> {
     let size = before.sizes[page];
     let areas: Vec<Rect> = areas.iter().map(|&a| rect(a, size)).collect();
-    let rest = |pdf: &Pdf| -> Result<Vec<(char, Rect)>> {
+    let text = |pdf: &Pdf, areas: &[Rect]| -> Result<Vec<(char, Rect)>> {
         let text = pdf.doc.text_page(page)?;
         let chars = text.chars.iter();
-        let chars = chars.filter(|c| visible(c) && !holds(&areas, c));
+        let chars = chars.filter(|c| visible(c) && !holds(areas, c));
         Ok(chars.map(|c| (c.c, c.quad.bbox())).collect())
     };
-    let (before, after) = (rest(before)?, rest(after)?);
-    // Characters are paired by their place. Their order is no help: what is removed between
-    // columns that stand close together changes which of them look like one line.
-    let mut left: HashMap<char, Vec<Rect>> = HashMap::new();
-    for &(c, place) in &after {
-        left.entry(c).or_default().push(place);
-    }
+    let (before, after) = (text(before, &areas)?, text(after, &[])?);
+    let failed = || {
+        let page = page + 1;
+        format!("{page} ページ目の選択していない文字が変わります")
+    };
+    ensure!(before.len() == after.len(), failed());
+    // The sides along the line and across it.
     let by = |from: &Rect, to: &Rect| {
-        let mut by = [to.x0 - from.x0, to.y0 - from.y0].map(f32::abs);
+        let mut by = shift(from, to).map(f32::abs);
         by.sort_unstable_by(f32::total_cmp);
         by
     };
-    let mut moved = Vec::new();
-    let mut same = before.len() == after.len();
+    let near = |from: &Rect, to: &Rect| {
+        let [across, along] = by(from, to);
+        let most = from.width().max(from.height()) * 0.25 * areas.len() as f32 + 0.1;
+        across < 0.1 && along <= most
+    };
+    let mut pairs = before.iter().zip(&after);
+    if pairs.all(|((a, from), (b, to))| a == b && near(from, to)) {
+        let places = |list: Vec<(char, Rect)>| list.into_iter().map(|(_, place)| place);
+        return Ok(places(before).zip(places(after)).collect());
+    }
+    // What is removed between columns that stand close together changes which of them look like
+    // one line, and so the order. Then characters are paired by their place.
+    let mut left: HashMap<char, Vec<Rect>> = HashMap::new();
+    for (c, place) in after {
+        left.entry(c).or_default().push(place);
+    }
     // First those that stayed, so that no moved character takes the place of one of them.
-    let mut shifted = Vec::new();
-    for (c, from) in &before {
-        let places = left.entry(*c).or_default();
-        match places.iter().position(|to| by(from, to)[1] <= 0.1) {
-            Some(at) => _ = places.swap_remove(at),
-            None => shifted.push((c, from)),
+    let (mut pairs, mut moved) = (Vec::new(), Vec::new());
+    for (c, from) in before {
+        let places = left.entry(c).or_default();
+        match places.iter().position(|to| by(&from, to)[1] <= 0.1) {
+            Some(at) => pairs.push((from, places.swap_remove(at))),
+            None => moved.push((c, from)),
         }
     }
-    for (c, from) in shifted {
-        let places = left.entry(*c).or_default();
-        let most = from.width().max(from.height()) * 0.25 * areas.len() as f32 + 0.1;
+    for (c, from) in moved {
+        let places = left.entry(c).or_default();
         let nearest = (0..places.len())
-            .filter(|&i| by(from, &places[i])[0] < 0.1 && by(from, &places[i])[1] <= most)
-            .min_by(|&i, &j| by(from, &places[i])[1].total_cmp(&by(from, &places[j])[1]));
-        let Some(at) = nearest else {
-            same = false;
-            break;
-        };
-        let to = places.swap_remove(at);
-        moved.extend([from, &to].map(|r| from_top([r.x0, r.y0, r.x1, r.y1], size)));
+            .filter(|&i| near(&from, &places[i]))
+            .min_by(|&i, &j| by(&from, &places[i])[1].total_cmp(&by(&from, &places[j])[1]))
+            .with_context(failed)?;
+        pairs.push((from, places.swap_remove(nearest)));
     }
-    ensure!(
-        same,
-        "{} ページ目の選択していない文字が変わります",
-        page + 1
-    );
-    Ok(moved)
+    Ok(pairs)
+}
+
+/// The place of the gap that the content of an area left. Each word removed before it on its
+/// line moved it a little, together with the letters beside it.
+fn follow(area: Bounds, kept: &[(Rect, Rect)], size: [f32; 2]) -> Bounds {
+    let was = rect(area, size);
+    let sides = |r: &Rect| [[r.x0, r.x1], [r.y0, r.y1]];
+    let mut now = sides(&was);
+    for axis in [0, 1] {
+        let ([low, high], [top, bottom]) = (sides(&was)[axis], sides(&was)[1 - axis]);
+        // Letters farther away belong to another string.
+        let reach = 1.5 * (bottom - top);
+        let (mut before, mut after) = ((reach, 0.), (reach, None));
+        for (from, to) in kept {
+            let (at, by) = (middle(from), shift(from, to)[axis]);
+            let [start, end] = sides(from)[axis];
+            if at[1 - axis] <= top || bottom <= at[1 - axis] {
+                continue;
+            }
+            if at[axis] <= low && low - end < before.0 {
+                before = (low - end, by);
+            } else if at[axis] >= high && start - high < after.0 {
+                after = (start - high, Some(by));
+            }
+        }
+        let high_by = after.1.unwrap_or(before.1);
+        if [before.1, high_by] == [0.; 2] {
+            continue;
+        }
+        // Inward, so that no center of a letter beside the gap comes to lie in the box.
+        let moved = [(low + before.1).ceil(), (high + high_by).floor()];
+        if moved[1] - moved[0] >= 2. {
+            now[axis] = moved;
+        }
+    }
+    let now = Rect::new(now[0][0], now[1][0], now[0][1], now[1][1]);
+    clip(now, size).map_or(area, |now| from_top(now, size))
 }
 
 /// Whether any annotation was dropped.
@@ -649,6 +751,34 @@ fn drop_links(doc: &mut EditDoc, keys: &[String]) -> Result<()> {
             })
     })?;
     Ok(())
+}
+
+/// Make every layer a nameless one that is always shown. What was hidden can then be checked, and
+/// the comparison with the original fails if any of it is outside the areas.
+fn show_layers(doc: &mut EditDoc) {
+    fn show(object: &mut Obj) -> bool {
+        match object {
+            Obj::Dict(dict) if dict.is_type(b"OCG") || dict.is_type(b"OCMD") => {
+                let mut layer = Dict::new();
+                layer.set("Type", Obj::name(b"OCG"));
+                layer.set("Name", Obj::Str(Vec::new()));
+                *dict = layer;
+                true
+            }
+            Obj::Dict(dict) => dict.0.iter_mut().fold(false, |any, (_, v)| show(v) | any),
+            Obj::Stream(stream) => {
+                let values = stream.dict.0.iter_mut();
+                values.fold(false, |any, (_, v)| show(v) | any)
+            }
+            Obj::Array(list) => list.iter_mut().fold(false, |any, v| show(v) | any),
+            _ => false,
+        }
+    }
+    for (at, mut object) in reach(doc, doc.root().into_iter().collect()) {
+        if show(&mut object) {
+            doc.set(at, object);
+        }
+    }
 }
 
 /// Write soft masks whose values are reversed the usual way round. The library drops the
@@ -734,7 +864,8 @@ fn strings(doc: &EditDoc) -> Vec<String> {
 fn own_strings(object: &Obj, out: &mut Vec<String>) {
     let mut each = |dict: &Dict| {
         for (key, value) in &dict.0 {
-            if key != b"ColorSpace" && key != b"ID" {
+            // The character set of a font is a list of glyph names.
+            if ![&b"ColorSpace"[..], b"ID", b"CharSet"].contains(&key.as_slice()) {
                 own_strings(value, out);
             }
         }
@@ -774,14 +905,6 @@ fn blot(entries: &mut [Entry], keys: &[String]) -> bool {
 
 /// Refuse what the page can hide from the checks.
 fn inspectable(doc: &EditDoc, pages: impl Iterator<Item = usize>) -> Result<()> {
-    let layers = doc
-        .catalog()
-        .and_then(|c| doc.dget(&c, b"OCProperties"))
-        .and_then(|p| doc.dget(dict_of(&p)?, b"OCGs"));
-    ensure!(
-        !matches!(layers, Some(Obj::Array(list)) if !list.is_empty()),
-        "レイヤーがあり、表示されていない内容を確認できません"
-    );
     for page in pages {
         for object in on_page(doc, page) {
             let mut masks = Vec::new();
