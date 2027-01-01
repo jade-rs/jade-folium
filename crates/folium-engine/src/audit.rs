@@ -1,14 +1,21 @@
 //! Look for content that a black box hides from the eye but leaves in the file.
-use crate::{Bounds, Pdf, from_top, raster};
+use crate::{Bounds, Cell, Pdf, from_top, raster};
 use anyhow::{Context, Result};
 use folium_layout::Line;
-use reader_core::{Bitmap, Rect};
+use reader_core::{Bitmap, Rect, TextChar, TextPage};
 use reader_ops::{
-    edit::{Op, PageGeom, page_images},
+    edit::{
+        Op, PageGeom,
+        page_images::{self, PageImage},
+    },
     inspect::Inspector,
-    pdf::doc::EditDoc,
+    pdf::{
+        doc::EditDoc,
+        obj::{Data, Dict, Obj, Ref, StreamObj},
+    },
 };
 use serde::Serialize;
+use std::cell::OnceCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,7 +57,7 @@ impl Pdf {
     /// Compare each page's text with its pixels. Finding nothing does not prove that a
     /// redaction is complete: the words in images and earlier revisions are not read.
     pub fn audit(&self) -> Result<Audit> {
-        let mut without_images = WithoutImages::new(self);
+        let without_images = WithoutImages::new(self);
         let mut findings = Vec::new();
         let mut image_only_pages = Vec::new();
         let inspector = Inspector::from_document(&self.doc).context("PDF を検査できません")?;
@@ -61,7 +68,7 @@ impl Pdf {
                 image_only_pages.push(page);
             } else {
                 let image = self.render(page, crate::SCALE)?;
-                let under = without_images.page(page);
+                let under = without_images.page(page, &text);
                 let mut hidden = [
                     (Leak::CoveredText, Vec::new()),
                     (Leak::InvisibleText, Vec::new()),
@@ -110,19 +117,22 @@ impl Pdf {
                         if let Some(area) = crate::clip(area, size) {
                             hidden[usize::from(kind == Leak::InvisibleText)]
                                 .1
-                                .push(Line {
-                                    text: content,
-                                    bounds: from_top(area, size),
+                                .push(Cell {
+                                    line: Line {
+                                        text: content,
+                                        bounds: from_top(area, size),
+                                    },
+                                    chars: Vec::new(),
                                 });
                         }
                     }
                 }
                 for (kind, lines) in hidden {
-                    findings.extend(crate::join_columns(lines).into_iter().map(|line| Finding {
+                    findings.extend(crate::join_columns(lines).into_iter().map(|cell| Finding {
                         kind,
                         page: Some(page),
-                        bounds: Some(line.bounds),
-                        text: line.text,
+                        bounds: Some(cell.line.bounds),
+                        text: cell.line.text,
                     }));
                 }
             }
@@ -228,9 +238,12 @@ impl Pdf {
 }
 
 /// The document with the images of its pages taken away, to see what lies under them.
-struct WithoutImages<'a> {
-    pdf: &'a Pdf,
+struct WithoutImages {
     source: Option<EditDoc>,
+    /// The images each page draws.
+    images: Vec<Vec<PageImage>>,
+    /// Made once, when a page first needs it.
+    bare: OnceCell<Option<Pdf>>,
 }
 
 struct Under {
@@ -238,47 +251,95 @@ struct Under {
     pictures: Vec<Rect>,
 }
 
-impl<'a> WithoutImages<'a> {
-    fn new(pdf: &'a Pdf) -> Self {
+impl WithoutImages {
+    fn new(pdf: &Pdf) -> Self {
         let source = pdf.edit().ok();
-        Self { pdf, source }
+        let list = |page| page_images::list(source.as_ref()?, page).ok();
+        Self {
+            images: (0..pdf.sizes.len())
+                .map(|page| list(page).unwrap_or_default())
+                .collect(),
+            source,
+            bare: OnceCell::new(),
+        }
     }
 
-    /// `None` if the page has no images of its own, or if they cannot be taken away.
-    fn page(&mut self, page: usize) -> Option<Under> {
-        let source = self.source.as_ref()?;
-        let pictures: Vec<_> = page_images::list(source, page)
-            .ok()?
-            .into_iter()
+    /// `None` if no image of the page is drawn where it has text, or if they cannot be taken away.
+    fn page(&self, page: usize, text: &TextPage) -> Option<Under> {
+        let pictures: Vec<_> = self.images[page]
+            .iter()
             .map(|image| {
                 let [x0, y0, x1, y1] = image.rect.map(|v| v as f32);
                 Rect::new(x0, y0, x1, y1)
             })
             .collect();
-        if pictures.is_empty() {
+        let covered = |char: &TextChar| {
+            !char.c.is_whitespace() && pictures.iter().any(|r| covers(r, &char.quad.bbox()))
+        };
+        if !text.chars.iter().any(covered) {
             return None;
         }
-        let mut doc = self.pdf.edit().ok()?;
-        for index in (0..pictures.len()).rev() {
-            doc.apply_unrecorded(Op::RemovePageImage { page, index })
-                .ok()?;
-        }
-        let image = Pdf::open(crate::write(&doc).ok()?)
-            .ok()?
-            .render(page, crate::SCALE)
-            .ok()?;
+        let bare = self.bare.get_or_init(|| self.blank()).as_ref()?;
+        // An inline image is part of the page's own content.
+        let inline = self.images[page].iter().filter(|image| image.inline);
+        let inline: Vec<usize> = inline.map(|image| image.index).collect();
+        let image = if inline.is_empty() {
+            bare.render(page, crate::SCALE).ok()?
+        } else {
+            let mut doc = bare.edit().ok()?;
+            for index in inline.into_iter().rev() {
+                doc.apply_unrecorded(Op::RemovePageImage { page, index })
+                    .ok()?;
+            }
+            let rest = Pdf::open(crate::write(&doc).ok()?).ok()?;
+            rest.render(page, crate::SCALE).ok()?
+        };
         Some(Under { image, pictures })
     }
+
+    /// Put an image that paints nothing in the place of every image object. Taking the images out
+    /// of a page's content one by one reads and packs all of it again each time.
+    fn blank(&self) -> Option<Pdf> {
+        let mut doc = self.source.clone()?;
+        let mut dict = Dict::new();
+        for (key, value) in [
+            ("Type", Obj::name(b"XObject")),
+            ("Subtype", Obj::name(b"Image")),
+            ("Width", Obj::Int(1)),
+            ("Height", Obj::Int(1)),
+            ("BitsPerComponent", Obj::Int(1)),
+            ("ImageMask", Obj::Bool(true)),
+        ] {
+            dict.set(key, value);
+        }
+        let nothing = Obj::Stream(Box::new(StreamObj {
+            dict,
+            data: Data::Bytes(vec![0x80].into()),
+        }));
+        let objects = self.images.iter().flatten();
+        for object in objects.filter_map(|image| image.object.as_deref()) {
+            let (num, gn) = object.split_once(' ')?;
+            let at = Ref {
+                src: 0,
+                num: num.parse().ok()?,
+                gn: gn.parse().ok()?,
+            };
+            doc.set(at, nothing.clone());
+        }
+        Pdf::open(crate::write(&doc).ok()?).ok()
+    }
+}
+
+fn covers(picture: &Rect, char: &Rect) -> bool {
+    let [x, y] = [(char.x0 + char.x1) / 2., (char.y0 + char.y1) / 2.];
+    (picture.x0..=picture.x1).contains(&x) && (picture.y0..=picture.y1).contains(&y)
 }
 
 impl Under {
     /// Whether the character appears once the images are gone, and what the page shows in its
     /// place is something else. Text set on a photograph has the same shape in both.
     fn hides(&self, shown: &Bitmap, area: Rect, size: [f32; 2]) -> bool {
-        let center = [(area.x0 + area.x1) / 2., (area.y0 + area.y1) / 2.];
-        let covered =
-            |r: &Rect| (r.x0..=r.x1).contains(&center[0]) && (r.y0..=r.y1).contains(&center[1]);
-        if !self.pictures.iter().any(covered) {
+        if !self.pictures.iter().any(|r| covers(r, &area)) {
             return false;
         }
         crate::clip(area, size)

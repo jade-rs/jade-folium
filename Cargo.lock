@@ -1642,6 +1642,7 @@ dependencies = [
  "folium-check",
  "folium-edit",
  "folium-license",
+ "serde",
  "serde_json",
  "tempfile",
  "tenkei",
@@ -1689,6 +1690,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-linebreak",
+ "unicode-normalization",
 ]
 
 [[package]]

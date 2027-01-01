@@ -1,6 +1,7 @@
 #![cfg(target_os = "macos")]
-use folium_engine::{Hit, Leak, Pdf};
+use folium_engine::{Hit, Kind, Leak, Method, Pdf};
 use folium_layout::Line;
+use std::slice::from_ref;
 
 /// A PDF with one Helvetica text layer per page. `page` adds entries to the page dictionary.
 fn pdf(pages: &[(&str, &str)], extra: &[&str], info: &str) -> Vec<u8> {
@@ -84,10 +85,11 @@ fn rotated_and_cropped_pages_share_the_coordinates_a_viewer_shows() {
         );
         assert_eq!(width > height, page % 2 == 0, "page {page} {hit:?}");
     }
-    let copy = doc.redact(&index.hits).unwrap();
-    let copy = Pdf::open(copy).unwrap();
-    assert_eq!(copy.sizes(), doc.sizes());
-    copy.verify_redaction(&index.hits).unwrap();
+    for done in [doc.redact(&index.hits), doc.redact_as_images(&index.hits)] {
+        let copy = Pdf::open(done.unwrap().bytes).unwrap();
+        assert_eq!(copy.sizes(), doc.sizes());
+        copy.verify_redaction(&index.hits).unwrap();
+    }
 }
 
 #[test]
@@ -95,13 +97,287 @@ fn verification_rejects_a_mask_in_the_wrong_place() {
     let doc = Pdf::open(pdf(&[(A4, &text(60, 700, "a@example.com"))], &[], "")).unwrap();
     let hits = doc.index().unwrap().hits;
     assert!(doc.verify_redaction(&hits).is_err());
-    let copy = Pdf::open(doc.redact(&hits).unwrap()).unwrap();
+    let copy = Pdf::open(doc.redact(&hits).unwrap().bytes).unwrap();
     let mut moved = hits.clone();
     moved[0].bounds[0][1] -= 5.;
     assert!(copy.verify_redaction(&moved).is_err());
     moved[0].bounds[0][1] = -5.;
     assert!(doc.redact(&moved).is_err());
     assert!(doc.redact(&[]).is_err());
+}
+
+fn area(page: usize, x: f32, y: f32, w: f32, h: f32) -> Hit {
+    Hit {
+        page,
+        text: String::new(),
+        bounds: [[x, y], [w, h]],
+    }
+}
+
+/// The bytes of every stream and string that a reader could find in the file.
+fn unpacked(bytes: &[u8]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.pdf");
+    std::fs::write(&path, bytes).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/unpack.py");
+    let output = std::process::Command::new("python3")
+        .args(["-I", script])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn only_the_selected_words_leave_the_page() {
+    let content = [
+        text(60, 700, "Buyer Tanaka Ltd pays"),
+        text(60, 660, "Seller stays readable"),
+    ]
+    .concat();
+    let doc = Pdf::open(pdf(
+        &[(A4, &content), (A4, &text(60, 700, "Next page"))],
+        &[],
+        "",
+    ))
+    .unwrap();
+    let found = doc.find("ＴＡＮＡＫＡ ltd").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].page, found[0].text.as_str()), (0, "Tanaka Ltd"));
+    let hit = Hit {
+        page: 0,
+        text: String::new(),
+        bounds: found[0].areas[0],
+    };
+    let done = doc.redact(from_ref(&hit)).unwrap();
+    assert_eq!(
+        (done.method, done.reason.as_deref()),
+        (Method::Removed, None)
+    );
+    assert!(done.elsewhere.is_empty() && done.unseen.is_empty());
+    assert!(!unpacked(&done.bytes).contains("Tanaka"));
+    let copy = Pdf::open(done.bytes).unwrap();
+    copy.verify_redaction(&[hit]).unwrap();
+    let texts = copy.index().unwrap().texts;
+    assert!(
+        texts[0].contains("Buyer") && texts[0].contains("pays\nSeller stays readable"),
+        "{texts:?}"
+    );
+    assert_eq!(texts[1], "Next page");
+
+    // The rest of the line does not tell how wide the word was, and no other line moves.
+    let left = |pdf: &Pdf, word| pdf.find(word).unwrap()[0].areas[0][0][0];
+    let by = left(&copy, "pays") - left(&doc, "pays");
+    assert!((0. ..=6.).contains(&by), "{by}");
+    assert_eq!(left(&copy, "readable"), left(&doc, "readable"));
+}
+
+#[test]
+fn a_page_size_that_is_rounded_when_saved_is_the_same_size() {
+    // A4 as LibreOffice writes it.
+    let a4 = "/MediaBox[0 0 595.303937007874 841.889763779528]";
+    let doc = Pdf::open(pdf(&[(a4, &text(60, 700, "Buyer Tanaka"))], &[], "")).unwrap();
+    let hit = area(0, 110., 690., 100., 30.);
+    assert_eq!(doc.redact(from_ref(&hit)).unwrap().method, Method::Removed);
+    doc.redact_as_images(&[hit]).unwrap();
+}
+
+#[test]
+fn a_word_cut_by_an_area_goes_whole() {
+    let doc = Pdf::open(pdf(&[(A4, &text(60, 700, "A WWWW B"))], &[], "")).unwrap();
+    let word = doc.find("WWWW").unwrap()[0].areas[0];
+    // Starts in the middle of the first W and ends in the middle of the last.
+    let part = area(0, word[0][0] + 8., word[0][1] + 6., word[1][0] - 16., 8.);
+    let done = doc.redact(&[part]).unwrap();
+    assert_eq!(done.method, Method::Removed);
+    assert!(done.areas[0].bounds[0][0] <= word[0][0]);
+    let text = Pdf::open(done.bytes)
+        .unwrap()
+        .index()
+        .unwrap()
+        .texts
+        .remove(0);
+    assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["A", "B"]);
+}
+
+#[test]
+fn words_also_leave_what_the_pages_do_not_show() {
+    let page = format!("{A4}/Annots[8 0 R 9 0 R 10 0 R 11 0 R]");
+    let content = [
+        text(60, 700, "Name Yamada Hanako"),
+        text(60, 500, "Yamada Hanako again"),
+    ]
+    .concat();
+    let doc = Pdf::open(pdf(
+        &[(&page, &content), (A4, &text(60, 700, "Plain"))],
+        &[
+            "<</Type/Annot/Subtype/Text/Rect[300 300 320 320]/Contents(Ask Yamada Hanako)>>",
+            "<</Type/Annot/Subtype/Link/Rect[60 400 90 420]/A<</S/URI/URI(https://example.com/Yamada%20Hanako)>>>>",
+            "<</Type/Annot/Subtype/Link/Rect[60 360 90 380]/A<</S/URI/URI(https://example.com/)>>>>",
+            "<</Type/Annot/Subtype/Link/Rect[60 320 90 340]/A<</S/JavaScript/JS(app.alert\\(1\\))>>>>",
+        ],
+        "/Author(Yamada Hanako)/Custom(Yamada Hanako)",
+    ))
+    .unwrap();
+    let hit = Hit {
+        page: 0,
+        text: String::new(),
+        bounds: doc.find("Yamada Hanako").unwrap()[0].areas[0],
+    };
+    let done = doc.redact(&[hit]).unwrap();
+    assert_eq!(
+        (done.method, done.reason.as_deref()),
+        (Method::Removed, None)
+    );
+    // The other place on the page was not selected, so it is reported and kept.
+    assert_eq!(done.elsewhere, [0]);
+    let all = unpacked(&done.bytes);
+    assert_eq!(all.matches("Yamada").count(), 1, "{all}");
+    assert!(all.contains("https://example.com/") && !all.contains("alert"));
+}
+
+fn scan(width: usize, height: usize) -> String {
+    // Hexadecimal gray samples that are never black or white.
+    let data: String = (0..width * height)
+        .map(|i| format!("{:02x}", 60 + i % 90))
+        .collect();
+    format!(
+        "<</Type/XObject/Subtype/Image/Width {width}/Height {height}/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode/Length {}>>stream\n{data}>\nendstream",
+        data.len() + 1
+    )
+}
+
+#[test]
+fn an_image_loses_its_pixels_wherever_it_is_drawn() {
+    let page = format!("{A4}/Resources<</Font<</F 3 0 R>>/XObject<</I 6 0 R>>>>");
+    let page = page.as_str();
+    let once = "q 400 0 0 400 100 300 cm /I Do Q\n";
+    let doc = Pdf::open(pdf(&[(page, once)], &[&scan(80, 80)], "")).unwrap();
+    let hit = area(0, 200., 400., 100., 50.);
+    let done = doc.redact(from_ref(&hit)).unwrap();
+    assert_eq!(
+        (done.method, done.reason.as_deref()),
+        (Method::Removed, None)
+    );
+    Pdf::open(done.bytes)
+        .unwrap()
+        .verify_redaction(from_ref(&hit))
+        .unwrap();
+    // Drawn twice, the pixels under the box of one are shown by the other.
+    let twice = format!("{once}q 100 0 0 100 100 100 cm /I Do Q\n");
+    let doc = Pdf::open(pdf(&[(page, &twice)], &[&scan(80, 80)], "")).unwrap();
+    let done = doc.redact(&[hit]).unwrap();
+    assert_eq!(done.method, Method::Flattened);
+    assert!(done.reason.is_some());
+}
+
+/// The mask's 0 is opaque. It stays so when the picture under an area is painted.
+#[test]
+fn a_picture_with_a_reversed_mask_keeps_its_looks() {
+    let content = "q 200 0 0 200 100 500 cm /I Do Q\n".to_owned() + &text(100, 300, "stays");
+    let gray = "<</Type/XObject/Subtype/Image/Width 20/Height 20/BitsPerComponent 8\
+                /ColorSpace/DeviceGray/Filter/ASCIIHexDecode/Length 801";
+    let image = format!(
+        "{gray}/SMask 7 0 R>>stream\n{}>\nendstream",
+        "40".repeat(400)
+    );
+    let half = "00".repeat(200) + &"FF".repeat(200);
+    let mask = format!("{gray}/Decode[1 0]>>stream\n{half}>\nendstream");
+    let page = format!("{A4}/Resources<</Font<</F 3 0 R>>/XObject<</I 6 0 R>>>>");
+    let bytes = pdf(&[(&page, &content)], &[&image, &mask], "");
+    let bytes = String::from_utf8(bytes).unwrap();
+    let bytes = bytes.replacen("/Resources<</Font<</F 3 0 R>>>>/Contents", "/Contents", 1);
+    let done = Pdf::open(bytes.into_bytes()).unwrap();
+    let done = done.redact(&[area(0, 110., 510., 40., 40.)]).unwrap();
+    assert_eq!((done.method, done.reason), (Method::Removed, None));
+}
+
+/// Every line is drawn in a clip of its own as large as the page.
+#[test]
+fn a_word_on_every_line_is_removed_without_delay() {
+    let lines: String = (0..30)
+        .map(|i| {
+            let line = text(20 + i % 2 * 200, 820 - i * 20, "keep secret keep");
+            format!(
+                "q 0 0 595 842 re W n\n{} Q\n",
+                line.replace("20 Tf", "7 Tf")
+            )
+        })
+        .collect();
+    let doc = Pdf::open(pdf(&[(A4, &lines)], &[], "")).unwrap();
+    let found = doc.find("secret").unwrap();
+    assert_eq!(found.len(), 30);
+    let hits: Vec<_> = found
+        .iter()
+        .map(|f| Hit {
+            page: 0,
+            text: String::new(),
+            bounds: f.areas[0],
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    let done = doc.redact(&hits).unwrap();
+    assert_eq!((done.method, done.reason), (Method::Removed, None));
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    let text = Pdf::open(done.bytes)
+        .unwrap()
+        .index()
+        .unwrap()
+        .texts
+        .remove(0);
+    assert_eq!(text.matches("keep").count(), 60);
+}
+
+#[test]
+fn hidden_text_outside_the_areas_is_reported() {
+    let content = [
+        text(60, 700, "Visible"),
+        "3 Tr ".into(),
+        text(60, 400, "Layer"),
+    ]
+    .concat();
+    let doc = Pdf::open(pdf(&[(A4, &content)], &[], "")).unwrap();
+    let hit = Hit {
+        page: 0,
+        text: String::new(),
+        bounds: doc.find("Visible").unwrap()[0].areas[0],
+    };
+    let done = doc.redact(&[hit]).unwrap();
+    assert_eq!(done.method, Method::Removed);
+    assert_eq!(done.unseen, [(0, "Layer".to_owned())]);
+}
+
+#[test]
+fn candidates_are_words_and_not_lines() {
+    let content = [
+        text(
+            60,
+            700,
+            "Contact a.b@example.com or 03-1234-5678 by 2026-04-01",
+        ),
+        text(60, 600, "Sold by Aoba Trading Co., Ltd. for USD"),
+    ]
+    .concat();
+    let doc = Pdf::open(pdf(&[(A4, &content)], &[], "")).unwrap();
+    let found = doc.candidates().unwrap();
+    let found: Vec<_> = found
+        .iter()
+        .map(|c| (c.kind.unwrap(), c.text.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (Kind::Email, "a.b@example.com"),
+            (Kind::Phone, "03-1234-5678"),
+            (Kind::Date, "2026-04-01"),
+            (Kind::Company, "Aoba Trading Co., Ltd."),
+        ]
+    );
 }
 
 #[test]
@@ -140,7 +416,7 @@ fn audit_finds_what_a_black_box_leaves_behind() {
         text: String::new(),
         bounds: [[50., 590.], [120., 30.]],
     };
-    let bytes = doc.redact(&[hit]).unwrap();
+    let bytes = doc.redact_as_images(&[hit]).unwrap().bytes;
     assert!(!contains(&bytes, "Aoki") && !contains(&bytes, "Ask"));
     let audit = Pdf::open(bytes).unwrap().audit().unwrap();
     assert!(audit.findings.is_empty(), "{:?}", audit.findings);
@@ -296,7 +572,7 @@ mod pdfkit {
             assert_eq!(compact(text), compact(expected));
         }
         let hits = [line, index.hits[1].clone()];
-        let copy = read(&doc.redact(&hits).unwrap(), &hits);
+        let copy = read(&doc.redact_as_images(&hits).unwrap().bytes, &hits);
         assert_eq!(copy["sizes"], original["sizes"]);
         assert_eq!(copy["texts"], serde_json::json!(["", ""]));
         assert_eq!(copy["annotations"], serde_json::json!([0, 0]));
@@ -309,9 +585,42 @@ mod pdfkit {
             text: String::new(),
             bounds: index.lines[0][2].bounds,
         };
-        let copy = read(&doc.redact(&hits).unwrap(), &[next]);
+        let copy = read(&doc.redact_as_images(&hits).unwrap().bytes, &[next]);
         assert!(copy["ranges"][0][0].as_u64().unwrap() < 100);
         assert!(copy["ranges"][0][1].as_u64().unwrap() > 200);
+    }
+
+    #[test]
+    fn japanese_words_are_cut_out_and_the_rest_can_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = sample(dir.path());
+        let hits: Vec<Hit> = doc
+            .find("株式会社青葉")
+            .unwrap()
+            .into_iter()
+            .flat_map(|c| c.areas.into_iter().map(move |bounds| (c.page, bounds)))
+            .map(|(page, bounds)| Hit {
+                page,
+                text: String::new(),
+                bounds,
+            })
+            .collect();
+        assert!(!hits.is_empty());
+        let done = doc.redact(&hits).unwrap();
+        assert_eq!(
+            (done.method, done.reason.as_deref()),
+            (Method::Removed, None)
+        );
+        assert!(done.elsewhere.is_empty());
+        let copy = read(&done.bytes, &done.areas);
+        let first = compact(copy["texts"][0].as_str().unwrap());
+        assert!(
+            first.contains("会社名：") && !first.contains("青葉"),
+            "{first}"
+        );
+        for range in copy["ranges"].as_array().unwrap() {
+            assert!(range[1].as_u64().unwrap() <= 8, "{range}");
+        }
     }
 
     #[test]
@@ -362,4 +671,176 @@ mod pdfkit {
         ];
         assert_eq!(texts, expected, "{lines:?} {}", read(&bytes, &[]));
     }
+}
+
+/// What the parts of a PDF that viewers do not show can still tell.
+#[test]
+fn pages_that_hide_content_from_the_checks_become_images() {
+    let content = text(60, 700, "Buyer Tanaka");
+    let hit = area(0, 110., 690., 100., 30.);
+    let reason = |page: &str, content: &str, extra: &[&str]| {
+        let doc = Pdf::open(pdf(&[(page, content)], extra, "")).unwrap();
+        doc.redact(from_ref(&hit)).unwrap().reason
+    };
+    assert_eq!(reason(A4, &content, &[]), None);
+    let mask = format!(
+        "{A4}/Resources<</Font<</F 3 0 R>>/ExtGState<</G<</SMask<</S/Luminosity/G 7 0 R>>>>>>>>"
+    );
+    let group = "<</Type/XObject/Subtype/Form/BBox[0 0 595 842]/Resources<</XObject<</I 6 0 R>>>>/Length 5>>stream\n/I Do\nendstream";
+    let masked = format!("{content}/G gs 50 50 300 700 re f\n");
+    let found = reason(&mask, &masked, &[&scan(8, 8), group]).unwrap();
+    assert!(found.contains("透明"), "{found}");
+    let page = format!("{A4}/Resources<</Font<</F 3 0 R>>/XObject<</I 6 0 R>>>>");
+    let figure = format!(
+        "{content}/Figure <</MCID 0/Alt(Signature of Tanaka)>> BDC q 200 0 0 200 100 600 cm /I Do Q EMC\n"
+    );
+    assert!(reason(&page, &figure, &[&scan(8, 8)]).is_some());
+}
+
+#[test]
+fn a_name_inside_a_removed_line_is_looked_for_too() {
+    let doc = Pdf::open(pdf(
+        &[
+            (A4, &text(60, 700, "Name: Yamada Hanako")),
+            (A4, &text(60, 700, "Signed by Yamada Hanako")),
+            (A4, &text(60, 700, "Nothing here")),
+        ],
+        &[],
+        "",
+    ))
+    .unwrap();
+    let done = doc.redact(&[area(0, 50., 690., 400., 30.)]).unwrap();
+    assert_eq!((done.method, done.elsewhere), (Method::Removed, vec![1]));
+}
+
+#[test]
+fn letters_that_reach_into_an_area_from_the_next_line_do_not_make_images() {
+    let content = [
+        text(60, 718, "gypsy gypsy gypsy"),
+        text(60, 700, "keep secret keep"),
+        text(60, 682, "HIGH HIGH HIGH"),
+    ]
+    .concat();
+    let doc = Pdf::open(pdf(&[(A4, &content)], &[], "")).unwrap();
+    let bounds = doc.find("secret").unwrap()[0].areas[0];
+    let hit = Hit {
+        page: 0,
+        text: String::new(),
+        bounds,
+    };
+    let done = doc.redact(&[hit]).unwrap();
+    assert_eq!((done.method, done.reason), (Method::Removed, None));
+    let text = Pdf::open(done.bytes).unwrap().index().unwrap().texts;
+    assert_eq!(text[0].matches("gypsy").count(), 3);
+    assert_eq!(text[0].matches("HIGH").count(), 3);
+    assert!(!text[0].contains("secret"));
+}
+
+/// Each removed word moves what follows it in its string a little.
+#[test]
+fn the_boxes_stay_on_the_gaps_of_a_line_that_loses_many_words() {
+    let line = "(the) i the l the i the l (the) i the";
+    let content = text(60, 700, &line.replace('(', "\\(").replace(')', "\\)"));
+    let doc = Pdf::open(pdf(&[(A4, &content)], &[], "")).unwrap();
+    let hits: Vec<_> = doc
+        .find("the")
+        .unwrap()
+        .iter()
+        .map(|found| Hit {
+            page: 0,
+            text: String::new(),
+            bounds: found.areas[0],
+        })
+        .collect();
+    assert_eq!(hits.len(), 6);
+    let done = doc.redact(&hits).unwrap();
+    assert_eq!((done.method, done.reason), (Method::Removed, None));
+    let text = Pdf::open(done.bytes).unwrap().index().unwrap().texts;
+    let rest: String = text[0].split_whitespace().collect();
+    assert_eq!(rest, line.replace("the", "").replace(' ', ""));
+}
+
+#[test]
+fn layers_go_and_what_they_hide_is_not_brought_out() {
+    let content = format!(
+        "{}/OC /L BDC {}EMC\n",
+        text(60, 700, "Buyer Tanaka"),
+        text(60, 400, "Draft price")
+    );
+    let page = format!("{A4}/Resources<</Font<</F 3 0 R>>/Properties<</L 6 0 R>>>>");
+    let redacted = |config: &str| {
+        let layer = "<</Type/OCG/Name(Secret plan)>>";
+        let mut bytes = pdf(&[(&page, &content)], &[layer], "");
+        let before = String::from_utf8_lossy(&bytes);
+        let prev = before.split("startxref\n").nth(1).unwrap();
+        let prev = prev.lines().next().unwrap().to_owned();
+        let at = bytes.len() + 1;
+        let catalog = format!(
+            "\n1 0 obj\n<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[6 0 R]/D<<{config}>>>>>>\nendobj\n"
+        );
+        bytes.extend(catalog.as_bytes());
+        let xref = bytes.len();
+        let end = format!(
+            "xref\n1 1\n{at:010} 00000 n \ntrailer<</Size 8/Root 1 0 R/Info 7 0 R/Prev {prev}>>\nstartxref\n{xref}\n%%EOF"
+        );
+        bytes.extend(end.as_bytes());
+        let doc = Pdf::open(bytes).unwrap();
+        doc.redact(&[area(0, 110., 690., 100., 30.)]).unwrap()
+    };
+    let shown = redacted("/Order[6 0 R]");
+    assert_eq!((shown.method, shown.reason), (Method::Removed, None));
+    let all = unpacked(&shown.bytes);
+    assert!(
+        all.contains("Draft price") && !all.contains("Secret plan"),
+        "{all}"
+    );
+    let hidden = redacted("/OFF[6 0 R]");
+    assert_eq!(hidden.method, Method::Flattened);
+    let all = unpacked(&hidden.bytes);
+    assert!(!all.contains("Draft") && !all.contains("Secret plan"));
+}
+
+/// The same image, an object of its own, lies on one page's text and under another's.
+#[test]
+fn audit_finds_text_under_an_image_that_pages_share() {
+    let page = format!("{A4}/Resources<</Font<</F 3 0 R>>/XObject<</I 10 0 R/G 11 0 R>>>>");
+    let image = "q 160 0 0 30 50 590 cm /I Do Q\n";
+    let inline = "q 160 0 0 30 50 390 cm BI /W 4 /H 2 /CS /G /BPC 8 /F /AHx ID \
+                  40A060C0B050D070> EI Q\n";
+    let [over, under, form] = [
+        format!(
+            "{}{image}{}{inline}",
+            text(60, 600, "Hanako"),
+            text(60, 400, "Yamada")
+        ),
+        format!("{image}{}", text(60, 600, "Caption")),
+        format!("{}/G Do\n", text(60, 600, "Tanaka")),
+    ];
+    let group = format!(
+        "<</Type/XObject/Subtype/Form/BBox[0 0 595 842]/Resources<</XObject<</I 10 0 R>>>>/Length {}>>stream\n{image}\nendstream",
+        image.len()
+    );
+    let doc = Pdf::open(pdf(
+        &[(&page, &over), (&page, &under), (&page, &form)],
+        &[&scan(8, 8), &group],
+        "",
+    ))
+    .unwrap();
+    let mut found: Vec<_> = doc
+        .audit()
+        .unwrap()
+        .findings
+        .into_iter()
+        .map(|f| (f.page, f.kind, f.text))
+        .collect();
+    found.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+    let covered = |page, text: &str| (Some(page), Leak::CoveredText, text.to_owned());
+    assert_eq!(
+        found,
+        [
+            covered(0, "Hanako"),
+            covered(0, "Yamada"),
+            covered(2, "Tanaka")
+        ]
+    );
 }

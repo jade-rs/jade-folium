@@ -180,3 +180,54 @@ fn a_file_is_edited_checked_and_exported() -> anyhow::Result<()> {
     assert!(text.contains("若葉") && !text.contains("青葉"), "{text}");
     Ok(())
 }
+
+#[test]
+fn redact_by_rules_without_repeating_the_text() -> anyhow::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name);
+    let made = Command::new("swift")
+        .arg(root.join("examples/sample.swift"))
+        .arg(path("in.pdf"))
+        .status()?;
+    assert!(made.success());
+    let run = |rules: Value, out: &str| -> anyhow::Result<_> {
+        fs::write(path("rules.json"), rules.to_string())?;
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_folium"));
+        cmd.arg("redact");
+        Ok(cmd
+            .args([path("rules.json"), path("in.pdf"), path(out)])
+            .output()?)
+    };
+
+    let done = run(json!({"kinds": ["email"], "words": ["120,000"]}), "out.pdf")?;
+    let stdout = String::from_utf8(done.stdout)?;
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert!(!stdout.contains('@') && !stdout.contains("120,000"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout)?["status"],
+        "redacted"
+    );
+    let text = folium::pdf::Document::open(path("out.pdf"))?
+        .index
+        .texts
+        .concat();
+    assert!(!text.contains("@example.com") && !text.contains("120,000"));
+    assert!(!text.trim().is_empty());
+
+    // A word that is nowhere may be misspelled, so nothing is written.
+    for rules in [
+        json!({"kinds": ["email"], "words": ["存在しない語"]}),
+        json!({"areas": [{"page": 0, "bounds": [[0, 0], [10, 10]]}]}),
+        json!({"kind": ["email"]}),
+        json!({}),
+    ] {
+        assert!(!run(rules, "none.pdf")?.status.success());
+        assert!(!path("none.pdf").exists());
+    }
+    Ok(())
+}

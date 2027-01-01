@@ -1,5 +1,5 @@
 //! Text taken out of a page and set in its place, leaving the rest of the page as it is.
-use crate::{Bounds, Pdf, inside, is_column, raster, squeeze, to_top, write};
+use crate::{Bounds, Pdf, inside, is_column, raster, same_sizes, squeeze, to_top, write};
 use anyhow::{Result, ensure};
 use folium_layout::Line;
 use reader_ops::{
@@ -116,7 +116,7 @@ impl Pdf {
         let bytes = write(&doc)?;
         let saved = Self::open(bytes.clone())?;
         ensure!(
-            saved.sizes == self.sizes,
+            same_sizes(&saved.sizes, &self.sizes),
             "PDF のページ寸法を保持できませんでした"
         );
         for (page, lines) in pages.iter().enumerate() {
