@@ -19,7 +19,7 @@ use reader_ops::{
     pdf::doc::EditDoc,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// A file inside an edit: an image, a font or a PDF.
 #[derive(Clone, PartialEq)]
@@ -87,7 +87,21 @@ const FAMILIES: [&[&str]; 2] = [
     ],
 ];
 
+/// The Japanese font of a program that no system lends one, such as a browser page.
+static SUPPLIED: RwLock<Option<Blob>> = RwLock::new(None);
+
 impl Font {
+    /// Use this font file for Japanese text where the system has neither style installed.
+    pub fn supply(file: Blob) -> Result<()> {
+        let font = FontSpec::embedded(file.0.clone(), 0);
+        ensure!(
+            fonts::measure(&font, "あ漢", 10.).is_ok(),
+            "日本語の文字があるフォントを選択してください"
+        );
+        *SUPPLIED.write().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        Ok(())
+    }
+
     pub(crate) fn spec(&self) -> Result<FontSpec> {
         let families = match self {
             Self::File(Blob(bytes)) => return Ok(FontSpec::embedded(bytes.clone(), 0)),
@@ -99,14 +113,19 @@ impl Font {
             Self::Gothic => FAMILIES[0],
             Self::Mincho => FAMILIES[1],
         };
-        // Without either, Latin text still works in the font every reader has.
-        Ok(families
+        if let Some(family) = families
             .iter()
             .find_map(|name| reader_core::fonts::canonical_family(name))
-            .map_or(
-                FontSpec::Standard(StandardFont::Helvetica),
-                FontSpec::System,
-            ))
+        {
+            return Ok(FontSpec::System(family));
+        }
+        // Without any, Latin text still works in the font every reader has.
+        let supplied = SUPPLIED.read().unwrap_or_else(|e| e.into_inner()).clone();
+        Ok(
+            supplied.map_or(FontSpec::Standard(StandardFont::Helvetica), |file| {
+                FontSpec::embedded(file.0, 0)
+            }),
+        )
     }
 
     /// The font a PDF names if it is installed, or else the nearer of the two Japanese styles.

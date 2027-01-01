@@ -755,3 +755,10 @@ fn form_fields_are_filled_in_and_fixed() {
         text(&s, 0)
     );
 }
+
+#[test]
+fn only_a_font_with_japanese_letters_can_be_supplied() {
+    for file in [b"not a font".to_vec(), blank()] {
+        assert!(Font::supply(file.into()).is_err());
+    }
+}
