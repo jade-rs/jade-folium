@@ -262,6 +262,63 @@ fn a_japanese_paragraph_is_broken_again_by_the_rules_of_the_language() {
 }
 
 #[test]
+fn a_name_spread_over_its_field_is_found() {
+    let mut s = Session::open(blank()).unwrap();
+    for (x, text) in [
+        (100., "氏名"),
+        (200., "山"),
+        (236., "田"),
+        (272., "太"),
+        (308., "郎"),
+    ] {
+        s.apply(Edit::AddText {
+            page: 0,
+            bounds: [[x, 500.], [40., 20.]],
+            text: text.into(),
+            style: Style {
+                size: 12.,
+                ..Style::default()
+            },
+        })
+        .unwrap();
+    }
+    let found = s.view().find("山田太郎").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].areas.len(), 4);
+}
+
+/// The columns are so close that characters side by side look like lines.
+#[test]
+fn a_name_in_columns_that_stand_close_together_is_found() {
+    let mut s = Session::open(blank()).unwrap();
+    let columns = [
+        "東京都見本市架空町一",
+        "代表取締役見本山花子",
+        "左記のとおりであります",
+    ];
+    for (x, text) in [440., 427.9, 415.8].into_iter().zip(columns) {
+        s.apply(Edit::AddText {
+            page: 0,
+            bounds: [[x, 520.], [14., 160.]],
+            text: text.into(),
+            style: Style {
+                size: 12.,
+                vertical: true,
+                ..Style::default()
+            },
+        })
+        .unwrap();
+    }
+    let lines = s.view().index().unwrap().lines.remove(0);
+    let texts: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, columns);
+    let found = s.view().find("見本山花子").unwrap();
+    assert_eq!(found.len(), 1);
+    let [[_, _], [w, h]] = found[0].areas[0];
+    assert!(w < 14. && h > 50., "one column: {:?}", found[0].areas);
+}
+
+#[test]
 fn vertical_text_is_set_found_and_changed_as_columns() {
     let mut s = Session::open(blank()).unwrap();
     let style = Style {

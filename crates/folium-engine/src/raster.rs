@@ -53,8 +53,18 @@ pub fn fill(image: &mut Bitmap, bounds: Bounds, size: [f32; 2], [r, g, b]: [u8; 
     }
 }
 
+/// Whether the area is black. The pixels along its edge can mix with the paper around it, because
+/// the edge of an area need not fall between two pixels.
 pub fn all_black(image: &Bitmap, bounds: Bounds, size: [f32; 2]) -> bool {
     let [left, top, right, bottom] = pixels(image, bounds, size);
+    let inner = |from: usize, to: usize| {
+        if to > from + 2 {
+            (from + 1, to - 1)
+        } else {
+            (from, to)
+        }
+    };
+    let ((left, right), (top, bottom)) = (inner(left, right), inner(top, bottom));
     let stride = image.width as usize * 4;
     left < right
         && top < bottom
@@ -201,11 +211,14 @@ pub fn alike_outside(a: &Bitmap, b: &Bitmap, areas: &[Bounds], size: [f32; 2]) -
         return true;
     }
     let areas: Vec<_> = areas.iter().map(|area| pixels(a, *area, size)).collect();
+    // A page can end within the outermost pixels, which are then drawn in part or not at all.
+    let edge = |x: usize, y: usize| x == 0 || y == 0 || x + 1 == w || y + 1 == h;
     let ignored = |x: usize, y: usize| {
         let mut areas = areas.iter();
-        areas.any(|&[left, top, right, bottom]| {
-            (left..right).contains(&x) && (top..bottom).contains(&y)
-        })
+        edge(x, y)
+            || areas.any(|&[left, top, right, bottom]| {
+                (left..right).contains(&x) && (top..bottom).contains(&y)
+            })
     };
     let near = |from: &Bitmap, to: &Bitmap| {
         (0..h).all(|y| {

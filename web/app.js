@@ -8,6 +8,21 @@ const KINDS = {
   attachment: "添付ファイル",
 };
 
+const GROUPS = {
+  person: "氏名",
+  company: "会社・団体名",
+  address: "住所",
+  postal_code: "郵便番号",
+  phone: "電話番号",
+  email: "メールアドレス",
+  my_number: "マイナンバー",
+  corporate_number: "法人番号",
+  card: "カード番号",
+  bank_account: "口座番号",
+  date: "日付",
+  amount: "金額",
+};
+
 let worker;
 let calls = new Map();
 let next = 0;
@@ -51,10 +66,10 @@ async function open(file) {
   status("読み込んでいます");
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const { sizes, lines } = await call("open", bytes, [bytes.buffer]);
+    const { sizes } = await call("open", bytes, [bytes.buffer]);
     if (turn !== opening) return;
     for (const url of doc?.urls ?? []) URL.revokeObjectURL(url);
-    doc = { name: file.name, sizes, lines, areas: [], urls: [] };
+    doc = { name: file.name, sizes, areas: [], urls: [], sync: [] };
     $("name").textContent = file.name;
     $("welcome").hidden = true;
     $("open").hidden = $("pages").hidden = $("panel").hidden = false;
@@ -65,12 +80,16 @@ async function open(file) {
     $("limits").textContent = "";
     $("findings").replaceChildren();
     $("cover").hidden = true;
+    $("candidates").replaceChildren();
     layPages();
     countAreas();
     status();
     const audit = await call("audit");
     if (turn !== opening) return;
     showAudit(audit);
+    const candidates = await call("candidates");
+    if (turn !== opening) return;
+    showCandidates(candidates);
     status();
   } catch (error) {
     if (turn !== opening) return;
@@ -163,9 +182,52 @@ function showAudit({ findings, image_only_pages, undrawn_font_pages }) {
   $("cover").onclick = () => addAreas(found);
 }
 
+const key = ({ page, bounds }) => JSON.stringify([page, bounds]);
+const areasOf = (found) => found.flatMap(({ page, areas }) => areas.map((bounds) => ({ page, bounds })));
+
+// A box that chooses or drops all of the areas, and follows changes made on the pages.
+function chooser(label, items) {
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.onchange = () => {
+    if (box.checked) return addAreas(items);
+    const drop = new Set(items.map(key));
+    for (const area of doc.areas.filter((area) => drop.has(key(area)))) area.remove();
+  };
+  doc.sync.push((taken) => {
+    const count = items.filter((item) => taken.has(key(item))).length;
+    box.checked = count === items.length;
+    box.indeterminate = count > 0 && !box.checked;
+  });
+  const element = document.createElement("label");
+  element.append(box, label);
+  return element;
+}
+
+function showCandidates(candidates) {
+  $("candidates").replaceChildren(...Object.entries(GROUPS).flatMap(([kind, name]) => {
+    const found = candidates.filter((candidate) => candidate.kind === kind);
+    if (!found.length) return [];
+    const group = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.append(chooser(`${name}　${found.length} 件`, areasOf(found)));
+    const list = document.createElement("ul");
+    list.append(...found.map((candidate) => {
+      const item = document.createElement("li");
+      const where = document.createElement("small");
+      where.textContent = `${candidate.page + 1} ページ`;
+      item.append(chooser(candidate.text, areasOf([candidate])), where);
+      return item;
+    }));
+    group.append(summary, list);
+    return [group];
+  }));
+  if (!candidates.length) $("candidates").textContent = "自動では見つかりませんでした。";
+  countAreas();
+}
+
 // Skips what is already chosen and returns how many were added.
 function addAreas(items) {
-  const key = ({ page, bounds }) => JSON.stringify([page, bounds]);
   const taken = new Set(doc.areas.map(key));
   const fresh = items.filter((item) => !taken.has(key(item)));
   for (const { page, bounds } of fresh) addArea(page, bounds);
@@ -175,7 +237,9 @@ function addAreas(items) {
 function countAreas() {
   const count = doc.areas.length;
   $("count").textContent = count ? `${count} か所を選択中` : "まだ選んでいません";
-  $("save").disabled = count === 0;
+  $("save").disabled = $("images").disabled = count === 0;
+  const taken = new Set(doc.areas.map(key));
+  for (const update of doc.sync) update(taken);
 }
 
 function addArea(page, bounds) {
@@ -185,11 +249,12 @@ function addArea(page, bounds) {
   button.className = "mark area";
   button.setAttribute("aria-label", "この墨消しを外す");
   place(button, page, bounds);
-  button.onclick = () => {
+  area.remove = () => {
     doc.areas.splice(doc.areas.indexOf(area), 1);
     button.remove();
     countAreas();
   };
+  button.onclick = area.remove;
   doc.areas.push(area);
   $("pages").children[page].append(button);
   countAreas();
@@ -228,39 +293,59 @@ $("pages").onpointerdown = (event) => {
   const finish = (keep) => {
     target.onpointermove = target.onpointerup = target.onpointercancel = null;
     draft.remove();
-    if (keep && bounds && bounds[1][0] >= 3 && bounds[1][1] >= 3) addArea(page, bounds);
+    if (!keep || !bounds || bounds[1][0] < 3 || bounds[1][1] < 3) return;
+    const owner = doc;
+    // Show the area as it will be painted: whole characters, never half of one.
+    call("cover", [{ page, bounds }]).then(
+      (areas) => owner === doc && addAreas(areas),
+      (error) => owner === doc && status(error.message),
+    );
   };
   target.onpointerup = () => finish(true);
   target.onpointercancel = () => finish(false);
 };
 
-$("search").onsubmit = (event) => {
+$("search").onsubmit = async (event) => {
   event.preventDefault();
-  const query = $("query").value.trim().normalize("NFKC").toLowerCase();
+  const owner = doc;
+  const query = $("query").value.trim();
   if (!query) return;
-  const added = addAreas(doc.lines.flatMap((lines, page) => lines
-    .filter(({ text }) => text.normalize("NFKC").toLowerCase().includes(query))
-    .map(({ bounds }) => ({ page, bounds }))));
-  status(added ? `${added} 行を選びました` : "その語句を含む行は、ほかに見つかりませんでした");
+  try {
+    const found = await call("find", query);
+    if (owner !== doc) return;
+    const added = addAreas(areasOf(found));
+    status(added ? `「${query}」を ${found.length} か所で選びました` : "その語句は、ほかに見つかりませんでした");
+  } catch (error) {
+    if (owner === doc) status(error.message);
+  }
 };
 
-$("save").onclick = async () => {
-  const { name, areas } = doc;
-  $("save").disabled = true;
+async function save(images) {
+  const { name } = doc;
+  const areas = doc.areas.map(({ page, bounds }) => ({ page, bounds }));
+  $("save").disabled = $("images").disabled = true;
   status("墨消しした PDF を作り、検査しています");
   try {
-    const pdf = await call("redact", areas);
+    const { pdf, report } = await call("redact", { areas, images });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
     link.download = `${name.replace(/\.pdf$/i, "")}-墨消し.pdf`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
-    status(`${areas.length} か所が黒く塗られ、文字と注釈がないことを確認して保存しました`);
+    const list = (pages) => pages.map((page) => page + 1).join("、");
+    status([
+      `${areas.length} か所に文字と画像が残っていないことを確認して保存しました。`,
+      report.reason && "範囲だけを安全に消せないため、全ページを画像にしました。",
+      report.elsewhere.length && `注意：消した語が ${list(report.elsewhere)} ページ目の別の場所に残っています。`,
+      report.unseen.length && `注意：${list(report.unseen)} ページ目に、見えないがコピーできる文字があります。`,
+    ].filter(Boolean).join(""));
   } catch (error) {
     status(error.message);
   }
   countAreas();
-};
+}
+$("save").onclick = () => save(false);
+$("images").onclick = () => save(true);
 
 for (const input of document.querySelectorAll("input[type=file]")) {
   input.onchange = () => {

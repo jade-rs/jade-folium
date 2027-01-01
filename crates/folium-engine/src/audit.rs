@@ -1,5 +1,5 @@
 //! Look for content that a black box hides from the eye but leaves in the file.
-use crate::{Bounds, Pdf, from_top, raster};
+use crate::{Bounds, Cell, Pdf, from_top, raster};
 use anyhow::{Context, Result};
 use folium_layout::Line;
 use reader_core::{Bitmap, Rect};
@@ -110,19 +110,22 @@ impl Pdf {
                         if let Some(area) = crate::clip(area, size) {
                             hidden[usize::from(kind == Leak::InvisibleText)]
                                 .1
-                                .push(Line {
-                                    text: content,
-                                    bounds: from_top(area, size),
+                                .push(Cell {
+                                    line: Line {
+                                        text: content,
+                                        bounds: from_top(area, size),
+                                    },
+                                    chars: Vec::new(),
                                 });
                         }
                     }
                 }
                 for (kind, lines) in hidden {
-                    findings.extend(crate::join_columns(lines).into_iter().map(|line| Finding {
+                    findings.extend(crate::join_columns(lines).into_iter().map(|cell| Finding {
                         kind,
                         page: Some(page),
-                        bounds: Some(line.bounds),
-                        text: line.text,
+                        bounds: Some(cell.line.bounds),
+                        text: cell.line.text,
                     }));
                 }
             }

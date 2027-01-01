@@ -12,6 +12,7 @@ png = "0.18"
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
 serde = { version = "1", features = ["derive"] }
 unicode-linebreak = "0.1"
+unicode-normalization = "0.1"
 reader-core = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3", default-features = false, features = ["store", "serde"] }
 reader-ops = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3", default-features = false }
 reader-export = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3", default-features = false, features = ["docx", "xlsx"] }

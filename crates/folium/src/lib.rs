@@ -20,7 +20,7 @@ pub use folium_ocr as ocr;
 pub use folium_pdf as pdf;
 pub use folium_translate as translate;
 use layout::{Line, plain_text};
-pub use redaction::Redactions;
+pub use redaction::{Group, Mark, Redactions};
 use std::{collections::HashMap, path::Path, sync::Arc};
 pub use translate::{Language, TranslationModel};
 
@@ -95,7 +95,7 @@ impl Known {
     /// translation stands where its source line was.
     pub fn from_files(original: &pdf::Document, translated: &pdf::Document) -> Result<Self> {
         ensure!(
-            original.index.sizes == translated.index.sizes,
+            pdf::same_sizes(&original.index.sizes, &translated.index.sizes),
             "前の版の原本と翻訳版のページが対応していません"
         );
         let mut known = HashMap::new();

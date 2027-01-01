@@ -132,8 +132,12 @@ impl Folium {
             ));
         }
         let mut note = String::new();
-        if audit.findings.len() > covered {
-            note += "見えない文字、注釈の中身、プロパティ、添付ファイルは、墨消しして保存すると除かれます。";
+        let unseen = count(Leak::InvisibleText);
+        if audit.findings.len() > covered + unseen {
+            note += "注釈の中身、プロパティ、添付ファイルは、墨消しして保存すると除かれます。";
+        }
+        if unseen > 0 {
+            note += "見えない文字は、選ばなければ残ります。「全ページを画像にして保存」ならすべて除かれます。";
         }
         let images = audit.image_only_pages.len();
         if images > 0 {

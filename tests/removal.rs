@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 use folium::{
     Book,
-    pdf::{inspect_masks, save_masks},
+    pdf::{Leak, inspect_masks, save_masks, save_with_report},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -82,6 +82,11 @@ fn leaky() -> Vec<u8> {
     out.into_bytes()
 }
 
+fn audit_of(path: &std::path::Path) -> anyhow::Result<Vec<(Leak, String)>> {
+    let found = folium::pdf::audit(&std::fs::read(path)?)?.findings;
+    Ok(found.into_iter().map(|f| (f.kind, f.text)).collect())
+}
+
 #[test]
 fn covered_text_can_be_chosen_at_once_and_is_gone_from_the_copy() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -99,8 +104,20 @@ fn covered_text_can_be_chosen_at_once_and_is_gone_from_the_copy() -> anyhow::Res
         assert_eq!(chosen[0].text, "Hanako Aoba");
         assert!(review.covers(&audit));
     }
-    save_masks(&book.document().source, &output, &review.export().unwrap())?;
-    let left = folium::pdf::audit(&std::fs::read(&output)?)?;
-    assert!(left.findings.is_empty(), "{:?}", left.findings);
+    let source = &book.document().source;
+    let hits = review.export().unwrap();
+    let report = save_with_report(source, &output, &hits, false)?;
+    assert!(report.keeps_text(), "{:?}", report.reason());
+    let copy = Book::open(&output)?;
+    assert!(copy.find("Hanako").is_empty());
+    assert_eq!(copy.find("Agreement").len(), 1);
+    // Invisible text that nobody selected stays, and the report says where.
+    let left = audit_of(&output)?;
+    assert_eq!(left, [(Leak::InvisibleText, "Layer".to_owned())]);
+    assert_eq!(report.unseen(), [0]);
+
+    let images = dir.path().join("images.pdf");
+    save_with_report(source, &images, &hits, true)?;
+    assert!(audit_of(&images)?.is_empty());
     Ok(())
 }

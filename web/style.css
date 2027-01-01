@@ -99,11 +99,21 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #findings li > * { display: block; width: 100%; padding: 10px 14px; border: 1px solid transparent; border-radius: 10px; background: var(--alert-soft); text-align: left; white-space: normal; overflow-wrap: anywhere; font-weight: 500; font-size: 14px; line-height: 1.6; }
 #findings [aria-current] { border-color: var(--alert); }
 #findings small { display: block; color: var(--quiet); font-size: 12px; font-weight: 400; }
+#panel h3 { margin: 4px 0 -4px; font-size: 14px; }
+#candidates { display: grid; gap: 2px; }
+#candidates summary { padding: 8px 0; cursor: pointer; font-weight: 600; font-size: 14px; }
+#candidates ul { list-style: none; margin: 0 0 8px; padding: 0 0 0 16px; }
+#candidates li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#candidates label { display: inline-flex; align-items: baseline; gap: 10px; min-width: 0; padding: 6px 0; cursor: pointer; overflow-wrap: anywhere; }
+#candidates li label { flex: 1; font-size: 14px; }
+#candidates input { flex: none; accent-color: var(--accent); }
+#candidates small { flex: none; color: var(--quiet); font-size: 12px; }
 #search { display: flex; gap: 8px; }
 #search input { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border: 1px solid transparent; border-radius: 10px; background: var(--sunken); color: inherit; font: inherit; font-size: 16px; }
 #search input::placeholder { color: var(--quiet); opacity: 1; }
 #draw[aria-pressed="true"] { background: var(--sunken); border-color: var(--accent); color: var(--accent); }
-.finish { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.finish { position: sticky; bottom: 0; z-index: 1; margin-top: auto; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+#images { flex-basis: 100%; }
 #count { font-weight: 600; font-size: 14px; }
 #save { min-height: 48px; font-size: 15px; }
 #cover { white-space: normal; }
