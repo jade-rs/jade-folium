@@ -560,3 +560,59 @@ fn form_fields_are_filled_in_and_fixed() {
         text(&s, 0)
     );
 }
+
+#[test]
+fn added_lines_run_on_below_only_over_blank_paper() {
+    let old = [[72., 700.], [200., 12.]];
+    let typed = |text: &str| Edit::Rewrite {
+        page: 0,
+        areas: vec![old],
+        text: text.into(),
+        style: Style::default(),
+    };
+    let add = Edit::AddText {
+        page: 0,
+        bounds: old,
+        text: "契約の期間".into(),
+        style: Style::default(),
+    };
+    let mut s = Session::open(blank()).unwrap();
+    s.apply(add.clone()).unwrap();
+    s.apply(typed("契約の期間\n一年とする\n更新しない"))
+        .unwrap();
+    assert_eq!(text(&s, 0), "契約の期間\n一年とする\n更新しない");
+
+    let mut s = Session::open(blank()).unwrap();
+    s.apply(add).unwrap();
+    s.apply(Edit::Draw {
+        page: 0,
+        shape: Shape::Rect([[70., 670.], [200., 20.]]),
+        ink: ink(1.),
+    })
+    .unwrap();
+    let error = s.apply(typed("契約の期間\n一年とする")).unwrap_err();
+    assert!(error.to_string().contains("収まりません"), "{error}");
+    assert_eq!(text(&s, 0), "契約の期間");
+}
+
+#[test]
+fn a_line_too_long_for_the_page_goes_on_below() {
+    let old = [[72., 700.], [60., 12.]];
+    let mut s = Session::open(blank()).unwrap();
+    let words = "契約の期間は一年とし、期間の満了までに申し出がないときは、さらに一年間更新する。";
+    s.apply(Edit::Rewrite {
+        page: 0,
+        areas: vec![old],
+        text: words.repeat(2),
+        style: Style::default(),
+    })
+    .unwrap();
+    let lines = s.view().lines(0).unwrap();
+    assert!(lines.len() > 1);
+    let width = s.view().sizes()[0][0];
+    for line in lines.iter() {
+        let [[x, _], [w, _]] = line.bounds;
+        assert!(x + w <= width - MARGIN + 1., "{line:?}");
+    }
+    assert_eq!(text(&s, 0).replace('\n', ""), words.repeat(2));
+}

@@ -1,11 +1,12 @@
 use crate::theme::{GREEN, INK, MUTED, SUNKEN};
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, SharedString, TextAlign, UTF16Selection, Window, WrappedLine,
-    actions, canvas, div, fill, point, prelude::*, px, rgb, size,
+    App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, CursorStyle,
+    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, TextAlign,
+    UTF16Selection, Window, WrappedLine, actions, canvas, div, fill, outline, point, prelude::*,
+    px, rgb,
 };
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range};
 
 actions!(
     search,
@@ -135,10 +136,27 @@ impl Buffer {
 
 const ROW: Pixels = px(20.);
 
+/// How text looks when it is typed on the page instead of in a field.
+#[derive(Clone)]
+pub struct Face {
+    pub family: Option<SharedString>,
+    pub bold: bool,
+    pub size: Pixels,
+    pub row: Pixels,
+    pub ink: Hsla,
+    /// Painted behind the letters, over what was there before.
+    pub paper: Hsla,
+    /// Breaks lines at the width it is given. Otherwise it is one line that runs on.
+    pub wrap: bool,
+    /// Takes line breaks.
+    pub breaks: bool,
+}
+
 /// The text as it was last drawn. Each line starts at a byte offset.
 struct Layout {
     text: SharedString,
     origin: Point<Pixels>,
+    row: Pixels,
     lines: Vec<(usize, WrappedLine)>,
 }
 
@@ -152,11 +170,11 @@ impl Layout {
         let mut top = self.origin.y;
         for (start, line) in &self.lines {
             if index <= start + line.len() {
-                let at = line.position_for_index(index.saturating_sub(*start), ROW);
+                let at = line.position_for_index(index.saturating_sub(*start), self.row);
                 let at = at.unwrap_or_default();
                 return point(self.origin.x + at.x, top + at.y);
             }
-            top += ROW * Self::rows(line) as f32;
+            top += self.row * Self::rows(line) as f32;
         }
         self.origin
     }
@@ -164,10 +182,10 @@ impl Layout {
     fn index(&self, at: Point<Pixels>) -> usize {
         let mut top = self.origin.y;
         for (start, line) in &self.lines {
-            let height = ROW * Self::rows(line) as f32;
+            let height = self.row * Self::rows(line) as f32;
             if at.y < top + height {
                 let at = point(at.x - self.origin.x, (at.y - top).max(px(0.)));
-                let (Ok(index) | Err(index)) = line.closest_index_for_position(at, ROW);
+                let (Ok(index) | Err(index)) = line.closest_index_for_position(at, self.row);
                 return start + index;
             }
             top += height;
@@ -183,8 +201,11 @@ impl Layout {
         while y <= to.y {
             let left = if y == from.y { from.x } else { self.origin.x };
             let right = if y == to.y { to.x } else { right };
-            out.push(Bounds::from_corners(point(left, y), point(right, y + ROW)));
-            y += ROW;
+            out.push(Bounds::from_corners(
+                point(left, y),
+                point(right, y + self.row),
+            ));
+            y += self.row;
         }
         out
     }
@@ -198,6 +219,10 @@ pub struct SearchInput {
     multiline: bool,
     rows: usize,
     layout: Option<Layout>,
+    /// Set by the page while it draws, just before this is drawn on it.
+    face: RefCell<Option<Face>>,
+    /// Take the keys once drawn, with the caret at the point if there is one.
+    arriving: Option<Option<Point<Pixels>>>,
 }
 
 impl SearchInput {
@@ -213,6 +238,8 @@ impl SearchInput {
             multiline: false,
             rows: 1,
             layout: None,
+            face: RefCell::default(),
+            arriving: None,
         }
     }
 
@@ -241,11 +268,40 @@ impl SearchInput {
 
     fn accept(&self, text: &str) -> String {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        if self.multiline {
+        if self.breaks() {
             text
         } else {
             text.replace('\n', " ")
         }
+    }
+
+    fn wraps(&self) -> bool {
+        self.face
+            .borrow()
+            .as_ref()
+            .map_or(self.multiline, |f| f.wrap)
+    }
+
+    fn breaks(&self) -> bool {
+        self.face
+            .borrow()
+            .as_ref()
+            .map_or(self.multiline, |f| f.breaks)
+    }
+
+    /// Look like the page's text, or like a field again.
+    pub fn wear(&self, face: Option<Face>) {
+        self.face.replace(face);
+    }
+
+    /// Take the keys once this is on screen, with the caret at the point if there is one.
+    pub fn arrive(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.arriving = Some(at);
+        cx.notify();
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -289,7 +345,7 @@ impl SearchInput {
     fn move_row(&mut self, rows: f32, cx: &mut Context<Self>) {
         if let Some(layout) = &self.layout {
             let at = layout.position(self.buffer.caret);
-            self.position(point(at.x, at.y + ROW * (rows + 0.5)), false, cx);
+            self.position(point(at.x, at.y + layout.row * (rows + 0.5)), false, cx);
         }
     }
 }
@@ -382,8 +438,11 @@ impl Render for SearchInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input = cx.entity();
         let focused = self.focus.is_focused(window);
+        let face = self.face.borrow().clone();
+        let wraps = self.wraps();
+        let row = face.as_ref().map_or(ROW, |face| face.row);
         div()
-            .key_context(if self.multiline {
+            .key_context(if self.breaks() {
                 "DocumentSearch DocumentText"
             } else {
                 "DocumentSearch"
@@ -392,12 +451,14 @@ impl Render for SearchInput {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .flex_none()
-            .px_3()
-            .py_2()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(if focused { GREEN } else { SUNKEN }))
-            .bg(rgb(if focused { 0xffffff } else { SUNKEN }))
+            .when(face.is_none(), |el| {
+                el.px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(if focused { GREEN } else { SUNKEN }))
+                    .bg(rgb(if focused { 0xffffff } else { SUNKEN }))
+            })
             .on_action(cx.listener(|s, _: &SelectAll, _, cx| {
                 s.buffer.anchor = 0;
                 s.buffer.caret = s.query().len();
@@ -482,11 +543,21 @@ impl Render for SearchInput {
                             field.query().to_owned().into()
                         };
                         let mut run = window.text_style().to_run(text.len());
-                        run.color = rgb(if empty { MUTED } else { INK }).into();
-                        let wrap = field.multiline.then_some(bounds.size.width);
+                        let ink = face.as_ref().map_or(rgb(INK).into(), |face| face.ink);
+                        run.color = if empty { rgb(MUTED).into() } else { ink };
+                        if let Some(face) = &face {
+                            if let Some(family) = &face.family {
+                                run.font.family = family.clone();
+                            }
+                            if face.bold {
+                                run.font.weight = FontWeight::BOLD;
+                            }
+                        }
+                        let size = face.as_ref().map_or(px(14.), |face| face.size);
+                        let wrap = wraps.then_some(bounds.size.width);
                         let system = window.text_system().clone();
                         let shaped = system
-                            .shape_text(text.clone(), px(14.), &[run], wrap, None)
+                            .shape_text(text.clone(), size, &[run], wrap, None)
                             .unwrap_or_default();
                         let mut lines = Vec::new();
                         let mut start = 0;
@@ -499,29 +570,67 @@ impl Render for SearchInput {
                         let mut layout = Layout {
                             text,
                             origin: bounds.origin,
+                            row,
                             lines,
                         };
-                        if !field.multiline {
+                        if !wraps && face.is_none() {
                             let caret = layout.position(field.buffer.caret).x;
                             let over = caret - bounds.right() + px(2.);
                             layout.origin.x -= over.max(px(0.));
                         }
                         let selected = field.buffer.selection();
                         let marked = field.buffer.marked.clone();
+                        // Letters can be taller than the page's rows.
+                        let room = if face.is_some() { row } else { px(0.) };
+                        let widths = layout.lines.iter().map(|(_, line)| line.width());
+                        let over = widths.fold(px(0.), Pixels::max) - bounds.size.width;
+                        let over = if face.is_some() {
+                            over.max(px(0.))
+                        } else {
+                            px(0.)
+                        };
+                        let bounds = Bounds::from_corners(
+                            point(bounds.left() - room, bounds.top() - room),
+                            point(bounds.right() + room + over, bounds.bottom() + room),
+                        );
+                        let right = bounds.right() - room - over;
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            if let Some(face) = &face {
+                                let mut top = layout.origin;
+                                let widths = layout.lines.iter().map(|(_, line)| line.width());
+                                let least = if face.breaks { right - top.x } else { px(0.) };
+                                let widest = widths.fold(least, Pixels::max);
+                                for (_, line) in &layout.lines {
+                                    let height = row * Layout::rows(line) as f32;
+                                    let width = if face.breaks {
+                                        right - top.x
+                                    } else {
+                                        line.width() + px(2.)
+                                    };
+                                    let area = Bounds::new(top, gpui::size(width, height));
+                                    window.paint_quad(fill(area, face.paper));
+                                    top.y += height;
+                                }
+                                let edge = Bounds::from_corners(
+                                    layout.origin - point(px(4.), px(2.)),
+                                    point(layout.origin.x + widest + px(4.), top.y + px(2.)),
+                                );
+                                let style = BorderStyle::Solid;
+                                window.paint_quad(outline(edge, rgb(GREEN), style));
+                            }
                             if focused {
                                 if selected.is_empty() {
                                     let caret = layout.position(selected.start);
-                                    let caret = Bounds::new(caret, size(px(1.5), ROW));
+                                    let caret = Bounds::new(caret, gpui::size(px(1.5), row));
                                     window.paint_quad(fill(caret, rgb(GREEN)));
                                 } else {
-                                    for area in layout.boxes(selected, bounds.right()) {
+                                    for area in layout.boxes(selected, right) {
                                         window.paint_quad(fill(area, rgb(0xcfe9df)));
                                     }
                                 }
                                 for area in marked
                                     .into_iter()
-                                    .flat_map(|range| layout.boxes(range, bounds.right()))
+                                    .flat_map(|range| layout.boxes(range, right))
                                 {
                                     let top = point(area.left(), area.bottom() - px(1.));
                                     let line = Bounds::from_corners(top, area.bottom_right());
@@ -531,21 +640,36 @@ impl Render for SearchInput {
                             let mut origin = layout.origin;
                             for (_, line) in &layout.lines {
                                 let align = TextAlign::Left;
-                                let _ = line.paint(origin, ROW, align, None, window, cx);
-                                origin.y += ROW * Layout::rows(line) as f32;
+                                let _ = line.paint(origin, row, align, None, window, cx);
+                                origin.y += row * Layout::rows(line) as f32;
                             }
                         });
-                        input.update(cx, |s, cx| {
+                        let (grown, arriving) = input.update(cx, |s, _| {
                             s.layout = Some(layout);
-                            if s.multiline && s.rows != rows {
+                            let grown = s.multiline && s.rows != rows;
+                            if grown {
                                 s.rows = rows;
-                                cx.notify();
                             }
+                            (grown, s.arriving.take())
                         });
+                        if grown {
+                            // Asked for while drawing, the next frame would not come.
+                            let input = input.clone();
+                            window.defer(cx, move |_, cx| input.update(cx, |_, cx| cx.notify()));
+                        }
+                        if let Some(at) = arriving {
+                            let input = input.clone();
+                            window.defer(cx, move |window, cx| {
+                                window.focus(&input.focus_handle(cx));
+                                if let Some(at) = at {
+                                    input.update(cx, |s, cx| s.position(at, false, cx));
+                                }
+                            });
+                        }
                     },
                 )
                 .w_full()
-                .h(ROW * self.rows as f32),
+                .h(row * self.rows as f32),
             )
     }
 }

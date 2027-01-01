@@ -25,8 +25,8 @@ mod vertical;
 pub use audit::{Audit, Finding, Leak};
 pub use export::Format;
 pub use session::{
-    Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Ink, Mark, Note, Picture, Place,
-    Session, Shape, Style, image_size,
+    Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Ink, LEADING, MARGIN, Mark, Note,
+    Picture, Place, Session, Shape, Style, image_size,
 };
 
 pub const MAX_BYTES: usize = 50 * 1024 * 1024;
