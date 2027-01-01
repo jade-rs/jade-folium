@@ -2,7 +2,7 @@
 use crate::{
     Book,
     layout::plain_text,
-    pdf::{Hit, Review},
+    pdf::{Audit, Hit, Leak, Review},
 };
 use anyhow::Result;
 use std::collections::HashSet;
@@ -40,9 +40,24 @@ impl Redactions {
             .export()
             .map(|ids| ids.into_iter().map(|id| self.hits[id].clone()).collect())
     }
+    /// Select all text that a box or an image covers, adding the rows that are not listed yet.
+    /// Other hidden content is left out: on a scan with a text layer it is the whole document.
+    pub fn select_covered(&mut self, audit: &Audit) {
+        self.add(covered(audit));
+        let wanted: HashSet<_> = covered(audit).map(|hit| key(&hit)).collect();
+        for id in 0..self.hits.len() {
+            if wanted.contains(&key(&self.hits[id])) && !self.selected(id) {
+                self.toggle(id);
+            }
+        }
+    }
+    /// Whether all covered text is selected.
+    pub fn covers(&self, audit: &Audit) -> bool {
+        let chosen: HashSet<_> = self.export().unwrap_or_default().iter().map(key).collect();
+        covered(audit).all(|hit| chosen.contains(&key(&hit)))
+    }
     /// Add rows without selecting them. The same rectangle is offered only once.
     pub fn add(&mut self, hits: impl IntoIterator<Item = Hit>) -> usize {
-        let key = |h: &Hit| (h.page, h.bounds.map(|pair| pair.map(f32::to_bits)));
         let mut seen: HashSet<_> = self.hits.iter().map(key).collect();
         let before = self.hits.len();
         self.hits
@@ -51,6 +66,23 @@ impl Redactions {
         self.review.extend(added);
         added
     }
+}
+
+fn key(hit: &Hit) -> (usize, [[u32; 2]; 2]) {
+    (hit.page, hit.bounds.map(|pair| pair.map(f32::to_bits)))
+}
+
+fn covered(audit: &Audit) -> impl Iterator<Item = Hit> {
+    let found = audit.findings.iter();
+    found
+        .filter(|f| f.kind == Leak::CoveredText)
+        .filter_map(|f| {
+            Some(Hit {
+                page: f.page?,
+                text: f.text.clone(),
+                bounds: f.bounds?,
+            })
+        })
 }
 
 impl Book {

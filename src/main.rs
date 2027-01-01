@@ -14,7 +14,10 @@ use folium::{
 };
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
-use ui::edit::{Draft, Edit};
+use ui::{
+    edit::{Draft, Edit},
+    leaks::Leaks,
+};
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Tab {
@@ -39,6 +42,7 @@ struct Folium {
     receipt: Option<(PathBuf, pdf::RemovalReport)>,
     book: Option<Book>,
     review: Redactions,
+    leaks: Leaks,
     input: Option<Entity<SearchInput>>,
     query: String,
     matches: Search,
@@ -74,6 +78,9 @@ enum Action {
     Toggle(usize),
     Extract,
     Suggest,
+    /// Look for hidden content again after a failure.
+    Audit,
+    CoverLeaks,
     AddMatches,
     ClearSearch,
     Match(usize),
@@ -158,6 +165,9 @@ impl Folium {
                 };
                 app.show(0, cx);
                 app.load_thumbnails(cx);
+                if app.tab == Tab::Redact {
+                    app.audit(cx);
+                }
             },
         );
     }
@@ -398,7 +408,12 @@ impl Folium {
                 self.previous_tab = self.tab;
                 self.tab_changed = Some(std::time::Instant::now());
                 self.tab = t;
+                if t == Tab::Redact {
+                    self.audit(cx);
+                }
             }
+            Action::Audit => self.audit(cx),
+            Action::CoverLeaks => self.cover_leaks(),
             Action::ApplyCorrection | Action::CancelCorrection => (),
             Action::ReviewLines(start) => self.review_start = start,
             Action::Language(en) => self.english = en,

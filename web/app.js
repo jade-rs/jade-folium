@@ -156,9 +156,10 @@ function showAudit({ findings, image_only_pages, undrawn_font_pages }) {
     item.append(entry);
     return item;
   }));
-  const found = findings.filter(({ bounds }) => bounds);
+  // Invisible text is left out: on a scan with a text layer it is the whole document.
+  const found = findings.filter(({ kind, bounds }) => bounds && kind === "covered_text");
   $("cover").hidden = found.length === 0;
-  $("cover").textContent = `ページ上の ${found.length} か所をすべて消す範囲にする`;
+  $("cover").textContent = `覆われた ${found.length} か所をすべて消す範囲にする`;
   $("cover").onclick = () => addAreas(found);
 }
 

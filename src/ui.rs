@@ -1,4 +1,5 @@
 pub(crate) mod edit;
+pub(crate) mod leaks;
 mod tasks;
 mod translation;
 use super::*;
@@ -408,6 +409,21 @@ impl Folium {
                         } else {
                             0xffde5945
                         })),
+                );
+            }
+        }
+        if !small && !self.hide_tools && self.tab == Tab::Redact {
+            for [[x, y], [width, height]] in self.leak_bounds(page) {
+                paper = paper.child(
+                    div()
+                        .absolute()
+                        .left(px(x * scale - 3.))
+                        .top(px((h - y - height) * scale - 3.))
+                        .w(px(width * scale + 6.))
+                        .h(px(height * scale + 6.))
+                        .rounded(px(3.))
+                        .border_2()
+                        .border_color(rgb(ALERT)),
                 );
             }
         }
@@ -1004,6 +1020,7 @@ impl Folium {
                 let n = self.review.selected_count();
                 content = content
                     .gap_2()
+                    .child(self.leaks_section(cx))
                     .child(
                         row().justify_between().child(heading("墨消し候補"))
                             .child(muted(format!("{} 件", self.review.hits().len()))),

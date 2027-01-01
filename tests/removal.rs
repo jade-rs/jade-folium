@@ -56,3 +56,51 @@ fn inspect_saved_artifact_and_refuse_replacement() -> anyhow::Result<()> {
     tenkei::compare("redaction.output", &expected, &actual).unwrap();
     Ok(())
 }
+
+/// One page with a name under a black box, a line that stays, and a line of invisible text.
+fn leaky() -> Vec<u8> {
+    let content = "BT /F 20 Tf 60 700 Td (Hanako Aoba) Tj ET 0 g 50 690 160 30 re f \
+                   BT /F 20 Tf 60 600 Td (Agreement) Tj ET \
+                   BT 3 Tr /F 20 Tf 60 500 Td (Layer) Tj ET";
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".to_owned(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R\
+         /Resources<</Font<</F 5 0 R>>>>>>"
+            .to_owned(),
+        format!("<</Length {}>>stream\n{content}\nendstream", content.len()),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut xref = String::from("xref\n0 6\n0000000000 65535 f \n");
+    for (i, object) in objects.iter().enumerate() {
+        xref += &format!("{:010} 00000 n \n", out.len());
+        out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let start = out.len();
+    out += &format!("{xref}trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF");
+    out.into_bytes()
+}
+
+#[test]
+fn covered_text_can_be_chosen_at_once_and_is_gone_from_the_copy() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (input, output) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+    std::fs::write(&input, leaky())?;
+    let book = Book::open(&input)?;
+    let audit = folium::pdf::audit(&book.document().source)?;
+    let mut review = folium::Redactions::new(&book);
+    assert!(!review.covers(&audit));
+    // Doing it twice neither repeats nor undoes the choice.
+    for _ in 0..2 {
+        review.select_covered(&audit);
+        let chosen = review.export().unwrap();
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0].text, "Hanako Aoba");
+        assert!(review.covers(&audit));
+    }
+    save_masks(&book.document().source, &output, &review.export().unwrap())?;
+    let left = folium::pdf::audit(&std::fs::read(&output)?)?;
+    assert!(left.findings.is_empty(), "{:?}", left.findings);
+    Ok(())
+}
