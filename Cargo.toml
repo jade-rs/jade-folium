@@ -46,6 +46,30 @@ opt-level = 2
 [profile.dev.package.png]
 opt-level = 2
 
+# The browser downloads the whole engine, so only the code that draws pages is built for speed.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+
+[profile.web.package.reader-core]
+opt-level = 3
+[profile.web.package.hayro-syntax]
+opt-level = 3
+[profile.web.package.hayro-interpret]
+opt-level = 3
+[profile.web.package.hayro-font]
+opt-level = 3
+[profile.web.package.vello_cpu]
+opt-level = 3
+[profile.web.package.vello_common]
+opt-level = 3
+[profile.web.package.zune-jpeg]
+opt-level = 3
+[profile.web.package.fdeflate]
+opt-level = 3
+[profile.web.package.png]
+opt-level = 3
+
 # Darkline (MIT OR Apache-2.0) fixes these crates in its own tree. Cargo reads patches only from
 # the workspace being built, so a project that depends on folium-engine by path needs them too.
 [patch.crates-io]

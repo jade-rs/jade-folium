@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1b1e1d" media="(prefers-color-scheme: dark)">
-<title>Folium 墨消し漏れ検査</title>
+<title>Folium 墨消し漏れ検査と PDF 編集</title>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 </head>
@@ -14,7 +14,7 @@
 <header>
   <h1 class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9L12 4L21 9L12 14ZM3 13L12 18L21 13M3 17L12 22L21 17"/></svg>Folium</h1>
   <p id="name">墨消し漏れ検査</p>
-  <label class="button" id="open" hidden><input type="file" accept="application/pdf,.pdf">別の PDF を開く</label>
+  <label class="button" id="open" hidden><input type="file" accept="application/pdf,.pdf" data-open>別の PDF を開く</label>
 </header>
 <main>
   <div id="welcome">
@@ -23,8 +23,9 @@
         <h2>その黒塗り、文字が残っていませんか。</h2>
         <p>黒い四角を重ねただけの PDF からは、下の文字をコピーできます。Folium は隠れた文字、注釈、作成者名、添付ファイルを探し、消し直した PDF を作ります。</p>
         <div class="start">
-          <label class="button strong"><input type="file" accept="application/pdf,.pdf">PDF を選んで検査する</label>
+          <label class="button strong"><input type="file" accept="application/pdf,.pdf" data-open>PDF を選んで検査する</label>
           <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10H18V20H6ZM8 10V7A4 4 0 0 1 16 7V10"/></svg>ファイルは送信しません。50 MiB まで</p>
+          <p class="note">開いた PDF は、編集、Word・Excel・Markdown への書き出し、別の PDF との比較もできます。</p>
         </div>
       </div>
       <figure class="sheet">
@@ -47,31 +48,122 @@
   </div>
   <div id="pages" hidden role="region" aria-label="ページ" tabindex="0"></div>
   <aside id="panel" hidden>
-    <section>
-      <h2 id="summary" aria-live="polite"></h2>
-      <ul id="findings"></ul>
-      <button type="button" id="cover" hidden></button>
-      <p id="limits" class="note"></p>
+    <div role="tablist" aria-label="作業">
+      <button type="button" role="tab" data-task="redact" aria-controls="redact" aria-selected="true">墨消し</button>
+      <button type="button" role="tab" data-task="edit" aria-controls="edit" aria-selected="false">編集</button>
+      <button type="button" role="tab" data-task="convert" aria-controls="convert" aria-selected="false">書き出し・比較</button>
+    </div>
+    <section id="font" hidden>
+      <h2>日本語のフォント</h2>
+      <p class="note">ブラウザは端末のフォントを自動では使えません。TTF、OTF、TTC のファイルを選ぶと、使った文字だけを PDF に入れます。</p>
+      <label class="button"><input type="file" id="font-file" accept=".ttf,.otf,.ttc">フォントのファイルを選ぶ</label>
     </section>
-    <section>
-      <h2>消す範囲を選ぶ</h2>
-      <p class="note">ページの上をドラッグして囲みます。選んだ範囲は、もう一度押すと外れます。選んだ部分の文字と画像は PDF から取り除かれ、ほかの文字は検索できます。</p>
-      <button type="button" id="draw" aria-pressed="false">指で囲む</button>
-      <form id="search">
-        <input id="query" type="search" aria-label="墨消しする語句" placeholder="同じ語句をすべて選ぶ">
-        <button>選ぶ</button>
-      </form>
-      <h3>候補</h3>
-      <div id="candidates"></div>
-      <p class="note">候補は規則で探しています。見つからない氏名や会社名もあるため、必ず目視で確認してください。</p>
+    <section id="ocr" hidden>
+      <h2>画像の文字を読み取る</h2>
+      <p id="ocr-about" class="note"></p>
+      <p class="note">NDLOCR-Lite v2（国立国会図書館）と ndlocr-lite-rs（どちらも CC BY 4.0）を使います。<a href="ocr/models/LICENCE" target="_blank">ライセンス</a></p>
+      <p id="ocr-progress" role="status"></p>
+      <button type="button" id="ocr-start">文字を読み取る</button>
     </section>
-    <div class="finish">
-      <p id="count" aria-live="polite"></p>
-      <label class="fill">塗りの色
-        <select id="fill" autocomplete="off"><option value="black">黒</option><option value="gray">灰</option><option value="white">白</option></select>
-      </label>
-      <button type="button" id="save" class="strong" disabled>墨消しして保存</button>
-      <button type="button" id="images" disabled>全ページを画像にして保存</button>
+    <button type="button" id="draw" aria-pressed="false">指で囲む</button>
+    <div id="redact" role="tabpanel" class="task">
+      <section>
+        <h2 id="summary" aria-live="polite"></h2>
+        <ul id="findings" class="findings"></ul>
+        <button type="button" id="cover" hidden></button>
+        <p id="limits" class="note"></p>
+      </section>
+      <section>
+        <h2>消す範囲を選ぶ</h2>
+        <p class="note">ページの上をドラッグして囲みます。選んだ範囲は、もう一度押すと外れます。選んだ部分の文字と画像は PDF から取り除かれ、ほかの文字は検索できます。</p>
+        <form id="search">
+          <input id="query" type="search" aria-label="墨消しする語句" placeholder="同じ語句をすべて選ぶ">
+          <button>選ぶ</button>
+        </form>
+        <h3>候補</h3>
+        <div id="candidates"></div>
+        <p class="note">候補は規則で探しています。見つからない氏名や会社名もあるため、必ず目視で確認してください。</p>
+      </section>
+      <div class="finish">
+        <p id="count" aria-live="polite"></p>
+        <label class="fill">塗りの色
+          <select id="fill" autocomplete="off"><option value="black">黒</option><option value="gray">灰</option><option value="white">白</option></select>
+        </label>
+        <label class="fill">入れる文字
+          <input id="label" list="labels" maxlength="20" autocomplete="off" placeholder="なし">
+          <datalist id="labels"><option value="非開示"><option value="個人情報"></datalist>
+        </label>
+        <button type="button" id="save" class="strong" disabled>墨消しして保存</button>
+        <button type="button" id="images" disabled>全ページを画像にして保存</button>
+      </div>
+    </div>
+    <div id="edit" role="tabpanel" class="task" hidden>
+      <p id="edit-fixed" class="note"></p>
+      <div id="edit-body" class="task">
+        <section>
+          <h2 id="target" aria-live="polite">編集する所を選ぶ</h2>
+          <p id="hint" class="note">文字や画像を押すと選べます。何もない所や表のセルは、ドラッグで囲みます。</p>
+          <textarea id="text" data-part="text" rows="3" aria-label="文字" hidden></textarea>
+          <div class="fields" data-part="style" hidden>
+            <label class="fill">大きさ<input id="size" type="number" min="1" max="400" step="0.1" inputmode="decimal"></label>
+            <label class="fill">色<select id="color"><option value="black">黒</option><option value="red">赤</option><option value="blue">青</option><option value="white">白</option></select></label>
+            <label class="fill">そろえ<select id="align"><option value="left">左</option><option value="center">中央</option><option value="right">右</option></select></label>
+            <label class="fill"><input id="vertical" type="checkbox">縦書き</label>
+          </div>
+          <div class="choices" data-part="write" hidden><button type="button" class="strong" data-edit="write">この文字に書き換える</button></div>
+          <div class="choices" data-part="add" hidden><button type="button" data-edit="add">文字を足す</button><button type="button" data-edit="seal">印影にする</button></div>
+          <div class="choices" data-part="erase" hidden><button type="button" data-edit="erase">文字と画像を消す</button></div>
+          <div class="choices" data-part="insert" hidden><label class="button"><input type="file" id="insert-image" accept="image/png,image/jpeg">画像を入れる</label><button type="button" data-edit="crop">ここだけに切り抜く</button></div>
+          <div data-part="over" class="stack" hidden>
+            <h3>文字に線を引く</h3>
+            <div class="choices"><button type="button" data-edit="highlight">マーカー</button><button type="button" data-edit="underline">下線</button><button type="button" data-edit="strike">取り消し線</button></div>
+          </div>
+          <div data-part="shapes" class="stack" hidden>
+            <h3>注釈と図形</h3>
+            <input id="comment" aria-label="注釈のコメント" placeholder="注釈に付けるコメント">
+            <div class="choices"><button type="button" data-edit="sticky">付箋</button><button type="button" data-edit="frame">囲み</button><button type="button" data-edit="arrow">矢印</button><button type="button" data-edit="rect">四角</button><button type="button" data-edit="ellipse">楕円</button><button type="button" data-edit="line">直線</button></div>
+          </div>
+          <div data-part="picture" class="stack" hidden>
+            <p id="picture-fixed" class="note"></p>
+            <div class="choices"><button type="button" data-edit="smaller">小さく</button><button type="button" data-edit="larger">大きく</button><label class="button"><input type="file" id="replace-image" accept="image/png,image/jpeg">差し替え</label><button type="button" data-edit="drop-picture">削除</button></div>
+          </div>
+          <div data-part="note" class="stack" hidden>
+            <p id="note-text"></p>
+            <div class="choices"><button type="button" data-edit="drop-note">注釈を削除</button></div>
+          </div>
+          <div data-part="field" id="field-box" hidden></div>
+        </section>
+        <section>
+          <h2>表示中のページ</h2>
+          <div class="choices"><button type="button" data-edit="page-left">左に回転</button><button type="button" data-edit="page-right">右に回転</button><button type="button" data-edit="page-up">前へ</button><button type="button" data-edit="page-down">後ろへ</button><button type="button" data-edit="page-copy">複製</button><button type="button" data-edit="page-drop">削除</button><button type="button" data-edit="page-blank">白紙を追加</button><label class="button"><input type="file" id="insert-pdf" accept="application/pdf,.pdf">PDF を挿入</label></div>
+        </section>
+        <section>
+          <h2>文書全体</h2>
+          <div class="pair"><input id="find" aria-label="探す文字" placeholder="探す文字"><input id="with" aria-label="置き換える文字" placeholder="置き換える文字"><button type="button" data-edit="replace">すべて置換</button></div>
+          <div class="pair"><input id="margin" aria-label="ヘッダーとフッターの文字" value="{page} / {pages}"><button type="button" data-edit="header">上に入れる</button><button type="button" data-edit="footer">下に入れる</button></div>
+          <p id="fields" class="choices"><button type="button" data-edit="flatten">入力欄の内容を固定</button></p>
+          <button type="button" id="check">金額の計算を確認</button>
+          <ul id="checks" class="findings"></ul>
+        </section>
+        <div class="finish">
+          <button type="button" id="undo">取り消す</button>
+          <button type="button" id="redo">やり直す</button>
+          <button type="button" id="keep" class="strong">編集した PDF を保存</button>
+        </div>
+      </div>
+    </div>
+    <div id="convert" role="tabpanel" class="task" hidden>
+      <section>
+        <h2>ほかの形式で書き出す</h2>
+        <p class="note">文字と表を取り出します。Excel には表だけを書き出します。</p>
+        <div class="choices"><button type="button" data-export="docx">Word</button><button type="button" data-export="xlsx">Excel</button><button type="button" data-export="md">Markdown</button></div>
+      </section>
+      <section>
+        <h2>別の PDF と比べる</h2>
+        <p class="note">開いている PDF を変更前、選ぶ PDF を変更後として、本文と見た目の違いを探します。</p>
+        <label class="button"><input type="file" id="compare" accept="application/pdf,.pdf">比べる PDF を選ぶ</label>
+        <div id="changes"></div>
+      </section>
     </div>
   </aside>
 </main>
