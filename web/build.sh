@@ -1,5 +1,6 @@
 #!/bin/sh
 # Build the browser version into web/dist. Needs wasm-bindgen-cli and python3.
+# Set FOLIUM_WEB_FONT to a font file that may be distributed to include it.
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --locked --release --target wasm32-unknown-unknown -p folium-web
@@ -15,7 +16,9 @@ if command -v wasm-opt >/dev/null; then
     "$out/folium_web_bg.wasm" -o "$out/optimized.wasm"
   mv "$out/optimized.wasm" "$out/folium_web_bg.wasm"
 fi
-cp web/index.html web/app.js web/worker.js web/style.css "$out/"
+cp web/index.html web/*.js web/style.css "$out/"
+# A Japanese font to offer with the page. Without one, people choose a font of their own.
+cat "${FOLIUM_WEB_FONT:-/dev/null}" >"$out/assets/japanese.font"
 python3 - "$out/assets" <<'PY'
 import json, pathlib, shutil, struct, subprocess, sys
 

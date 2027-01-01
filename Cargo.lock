@@ -1809,7 +1809,11 @@ dependencies = [
 name = "folium-web"
 version = "0.1.0"
 dependencies = [
+ "folium-check",
+ "folium-compare",
+ "folium-edit",
  "folium-engine",
+ "folium-pdf",
  "reader-core",
  "serde_json",
  "wasm-bindgen",
