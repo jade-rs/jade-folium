@@ -1,12 +1,18 @@
 use anyhow::{Context, Result, ensure};
 use folium_layout::Line;
 use std::{
-    io::{self, Read, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+#[cfg(any(windows, test))]
+mod file;
+#[cfg(unix)]
+mod pipe;
+#[cfg(windows)]
+use file::run;
+#[cfg(unix)]
+use pipe::run;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -32,7 +38,9 @@ impl TranslationModel {
 
 // Only the startup data volume is eligible. Unknown and removable mounts
 // always use eager loading to avoid faults after device removal.
+#[cfg(unix)]
 fn load_mode(path: &Path) -> &'static str {
+    use std::os::unix::fs::MetadataExt;
     if let (Ok(data), Ok(file)) = (std::fs::metadata("/System/Volumes/Data"), path.metadata())
         && data.dev() == file.dev()
     {
@@ -40,6 +48,11 @@ fn load_mode(path: &Path) -> &'static str {
     } else {
         "none"
     }
+}
+
+#[cfg(not(unix))]
+fn load_mode(_: &Path) -> &'static str {
+    "none"
 }
 
 pub struct Translator {
@@ -51,7 +64,7 @@ pub struct Translator {
 impl Default for Translator {
     fn default() -> Self {
         if option_env!("FOLIUM_DISTRIBUTION").is_some() {
-            return Self::new("/Library/Application Support/Folium/translation");
+            return Self::new(folium_paths::shared().join("translation"));
         }
         Self::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../translation"))
     }
@@ -179,21 +192,21 @@ impl Translator {
     }
 
     fn complete(&self, model: &Path, prompt: &str, context: usize) -> Result<String> {
-        let mut command = Command::new(self.root.join("llama-completion"));
+        let mut command = folium_paths::isolated(self.root.join("llama-completion"));
         if self.model == TranslationModel::Compact {
             // This pinned conversion declares EOS 3 instead of the official 120020.
             command.args(["--override-kv", "tokenizer.ggml.eos_token_id=int:120020"]);
         }
         // Stock llama.cpp ignores these. The optional Folium build sizes its
         // KV cache from the rendered prompt and keeps the full budget on retry.
-        command.env_clear().env("FOLIUM_HY_MT3", "1");
+        command.env("FOLIUM_HY_MT3", "1");
         if context == initial_context(prompt.len()) && context < MAX_CONTEXT {
             command.env("FOLIUM_FIRST_PASS", "1");
         }
-        let child = command
+        command
             .arg("--model")
             .arg(model)
-            .args(["--file", "/dev/stdin", "--no-escape"])
+            .arg("--no-escape")
             .args(["--jinja", "--single-turn", "--no-display-prompt"])
             .args(["--offline", "--no-warmup"])
             .args(["--load-mode", load_mode(model)])
@@ -201,85 +214,19 @@ impl Translator {
             .arg("--ctx-size")
             .arg(context.to_string())
             .arg("--predict")
-            .arg((context / 2).to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("翻訳環境を確認してください。translation/setup.sh を実行してください")?;
-        collect(child, prompt.as_bytes(), self.timeout)
+            .arg((context / 2).to_string());
+        run(command, prompt, self.timeout)
     }
 }
 
-// wait_with_output reads to EOF before waitpid. A second writer (including
-// a descendant) can keep that pipe open long after the direct child exits.
-fn collect(mut child: Child, prompt: &[u8], timeout: Duration) -> Result<String> {
-    let result = exchange(&mut child, prompt, timeout);
-    if result.is_err() {
-        // Child caches a collected status. Never signal an already reaped PID.
-        let _ = child.kill();
-        child.wait().context("翻訳プロセスの回収に失敗しました")?;
-    }
-    result
-}
+const MAX_OUTPUT: usize = 1024 * 1024;
+const START: &str = "翻訳環境を確認してください。translation/setup.sh を実行してください";
 
-fn exchange(child: &mut Child, mut prompt: &[u8], timeout: Duration) -> Result<String> {
-    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-    let start = Instant::now();
-    let input = child.stdin.take().context("missing translator stdin")?;
-    let mut output = child.stdout.take().context("missing translator stdout")?;
-    fcntl_setfl(&input, fcntl_getfl(&input)? | OFlags::NONBLOCK)?;
-    fcntl_setfl(&output, fcntl_getfl(&output)? | OFlags::NONBLOCK)?;
-    let mut bytes = Vec::new();
-    let mut buffer = [0; 8192];
-    let mut writer = Some(input);
-    loop {
-        let status = child.try_wait()?;
-        if let Some(status) = status {
-            ensure!(status.success(), "Hy-MT3 で翻訳できませんでした ({status})");
-            ensure!(prompt.is_empty(), "翻訳原文を送信できませんでした");
-        } else {
-            ensure!(
-                start.elapsed() < timeout,
-                "翻訳が制限時間（{} 秒）を超えました。",
-                timeout.as_secs_f64()
-            );
-        }
-        if let Some(pipe) = writer.as_mut() {
-            if !prompt.is_empty() {
-                match pipe.write(prompt) {
-                    Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-                    Ok(n) => prompt = &prompt[n..],
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            if prompt.is_empty() {
-                writer.take();
-            }
-        }
-        // Drain bytes already buffered at exit, without waiting for another
-        // writer to close. Hy-MT3 is capped at 8192 generated tokens.
-        match output.read(&mut buffer) {
-            Ok(0) => (),
-            Ok(n) => {
-                ensure!(bytes.len() + n <= 1024 * 1024, "翻訳結果が大きすぎます");
-                bytes.extend_from_slice(&buffer[..n]);
-                continue;
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
-            Err(e) => return Err(e.into()),
-        }
-        if status.is_some() {
-            return Ok(String::from_utf8(bytes)?);
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+fn expired(timeout: Duration) -> String {
+    format!(
+        "翻訳が制限時間（{} 秒）を超えました。",
+        timeout.as_secs_f64()
+    )
 }
 
 const MAX_CONTEXT: usize = 16384;
@@ -398,5 +345,5 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod collection_tests;

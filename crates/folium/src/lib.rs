@@ -21,7 +21,7 @@ pub use folium_pdf as pdf;
 pub use folium_translate as translate;
 use layout::{Line, plain_text};
 pub use redaction::Redactions;
-use std::{path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 pub use translate::{Language, TranslationModel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +84,42 @@ impl Page {
             self.use_ocr = use_ocr;
             self.translations.clear();
         }
+    }
+}
+
+/// Lines of an earlier version and their translations.
+pub struct Known(HashMap<String, String>);
+
+impl Known {
+    /// Pair an earlier original with the translated copy that Folium saved from it, in which each
+    /// translation stands where its source line was.
+    pub fn from_files(original: &pdf::Document, translated: &pdf::Document) -> Result<Self> {
+        ensure!(
+            original.index.sizes == translated.index.sizes,
+            "前の版の原本と翻訳版のページが対応していません"
+        );
+        let mut known = HashMap::new();
+        let pages = original.index.lines.iter().zip(&translated.index.lines);
+        for (sources, done) in pages {
+            for source in sources {
+                let [[x, y], [w, h]] = source.bounds;
+                let text: Vec<_> = done
+                    .iter()
+                    .filter(|line| {
+                        let [[lx, ly], [lw, lh]] = line.bounds;
+                        let (cx, cy) = (lx + lw / 2., ly + lh / 2.);
+                        (x..=x + w).contains(&cx) && (y..=y + h).contains(&cy)
+                    })
+                    .map(|line| line.text.trim())
+                    .collect();
+                if !text.is_empty() {
+                    known
+                        .entry(source.text.trim().to_owned())
+                        .or_insert_with(|| text.join(" "));
+                }
+            }
+        }
+        Ok(Self(known))
     }
 }
 
@@ -238,6 +274,69 @@ impl Book {
         }
         Ok(())
     }
+    /// The document's lines with their translations, corrections included.
+    pub fn known_translations(&self, lang: Language) -> Known {
+        let mut known = HashMap::new();
+        for (index, page) in self.pages.iter().enumerate() {
+            let pair = self.source_lines(index).zip(page.translated_lines(lang));
+            for (source, done) in pair.into_iter().flat_map(|(a, b)| a.iter().zip(b)) {
+                known
+                    .entry(source.text.trim().to_owned())
+                    .or_insert_with(|| done.text.clone());
+            }
+        }
+        Known(known)
+    }
+
+    /// Translate a revised document. A line that is already known keeps its translation, and only
+    /// the others reach the model. Returns how many lines were translated.
+    pub fn translate_changes(
+        &mut self,
+        Known(known): &Known,
+        lang: Language,
+        mut proceed: impl FnMut(usize) -> bool,
+    ) -> Result<usize> {
+        ensure!(!known.is_empty(), "前の版の訳文が見つかりません");
+        let mut count = 0;
+        for index in 0..self.pages.len() {
+            ensure!(
+                proceed(index),
+                "処理を中止しました。完了したページは保持しています"
+            );
+            if self.pages[index].translated(lang).is_some() {
+                continue;
+            }
+            if self.source_lines(index).is_none_or(<[_]>::is_empty) {
+                self.process(index, Operation::Ocr)?;
+            }
+            let mut lines = self.source_lines(index).unwrap_or_default().to_vec();
+            let (reused, fresh): (Vec<_>, Vec<_>) = lines
+                .iter_mut()
+                .partition(|line| known.contains_key(line.text.trim()));
+            for line in reused {
+                line.text = known[line.text.trim()].clone();
+            }
+            let page = &self.pages[index];
+            let source: Vec<Line> = fresh.iter().map(|line| (**line).clone()).collect();
+            let translated = self
+                .engines
+                .translator
+                .with_model(page.model)
+                .translate_lines(&source, lang)
+                .with_context(|| format!("{} ページ目の処理に失敗しました", index + 1))?;
+            count += translated.len();
+            // Blank lines come back as nothing and stay as they are.
+            for (line, translated) in fresh.into_iter().zip(translated) {
+                *line = translated;
+            }
+            let model = page.model;
+            self.pages[index]
+                .translations
+                .push((model, lang, Arc::new(Content::new(lines))));
+        }
+        Ok(count)
+    }
+
     pub fn translated_count(&self, lang: Language) -> usize {
         self.pages
             .iter()

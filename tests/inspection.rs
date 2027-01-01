@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::pdf::{Document, Hit, Inspection, inspect_masks, save_masks};
 use std::{fs, process::Command};
 

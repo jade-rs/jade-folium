@@ -1,20 +1,85 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use folium::{
+    Book, Known, Language,
     batch::{Outcome, Task},
     compare,
     files::process_file,
-    pdf::Document,
+    pdf::{self, Document},
 };
-use serde_json::json;
-use std::{ffi::OsString, path::Path, process::ExitCode};
+use folium_edit::{Edit, Editor, Format};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, ffi::OsString, fs::File, io, path::Path, process::ExitCode};
 
 const HELP: &str = "folium inspect PDF...
+folium audit PDF...
 folium ocr|en|ja|en-compact|ja-compact OUTPUT_DIR PDF...
+folium check PDF...
+folium edit EDITS.json INPUT.pdf OUTPUT.pdf
+folium retranslate en|ja OLD.pdf OLD-TRANSLATED.pdf NEW.pdf OUTPUT.pdf
+folium export docx|xlsx|md OUTPUT_DIR PDF...
 folium compare|compare-ocr BEFORE.pdf AFTER.pdf
 folium license status|remove
 folium license activate LICENSE.json
 
 処理結果を入力順に 1 行ずつ JSON で出力します。ファイル番号とページ番号は 1 から始まります。";
+
+/// Report where hidden content is, but not the content: the output may end up in a log.
+fn audit(path: &Path) -> Result<Value> {
+    let audit = pdf::audit(&Document::open(path)?.source)?;
+    let numbers = |pages: &[usize]| pages.iter().map(|page| page + 1).collect::<Vec<_>>();
+    let findings: Vec<_> = audit
+        .findings
+        .iter()
+        .map(|finding| {
+            json!({
+                "kind": finding.kind, "page": finding.page.map(|page| page + 1),
+                "bounds": finding.bounds, "characters": finding.text.chars().count()
+            })
+        })
+        .collect();
+    Ok(json!({
+        "status": "audited", "pages": audit.pages, "findings": findings,
+        "image_only_pages": numbers(&audit.image_only_pages)
+    }))
+}
+
+/// Places where amounts disagree or letters look misread. Like `audit`, without the text itself.
+fn check(path: &Path) -> Result<Value> {
+    let lines = Document::open(path)?.index.lines;
+    let mut findings = folium_check::amounts(&lines);
+    findings.extend(folium_check::misreadings(&lines));
+    let findings: Vec<_> = findings
+        .iter()
+        .map(|f| json!({"kind": f.kind, "page": f.page + 1, "bounds": f.bounds}))
+        .collect();
+    Ok(json!({"status": "checked", "pages": lines.len(), "findings": findings}))
+}
+
+/// Apply every edit or write nothing.
+fn edit(edits: &Path, input: &Path, output: &Path) -> Result<Value> {
+    let edits: Vec<Edit> = serde_json::from_reader(io::BufReader::new(File::open(edits)?))
+        .context("編集内容の JSON を読み込めません")?;
+    let mut editor = Editor::new(&Document::open(input)?.source)?;
+    let count = edits.len();
+    let mut fonts = BTreeSet::new();
+    for (index, edit) in edits.into_iter().enumerate() {
+        let used = editor.apply(edit);
+        fonts.extend(used.with_context(|| format!("{} 件目の編集に失敗しました", index + 1))?);
+    }
+    editor.save(output)?;
+    Ok(json!({
+        "status": "edited", "edits": count, "pages": editor.pages().len(),
+        "substituted_fonts": fonts
+    }))
+}
+
+fn export(format: Format, directory: &Path, index: usize, path: &Path) -> Result<Value> {
+    let editor = Editor::new(&Document::open(path)?.source)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = format!("{:03}-{stem}.{}", index + 1, format.extension());
+    editor.export(format, &directory.join(&name))?;
+    Ok(json!({"status": "exported", "pages": editor.pages().len(), "output": name}))
+}
 
 fn run(args: &[OsString]) -> Result<ExitCode> {
     let (command, rest) = args
@@ -62,6 +127,43 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
             }
             return Ok(ExitCode::SUCCESS);
         }
+        ("audit", paths @ [_, ..]) => {
+            return Ok(report(paths, |_, path| audit(path)));
+        }
+        ("check", paths @ [_, ..]) => {
+            return Ok(report(paths, |_, path| check(path)));
+        }
+        ("edit", [edits, input, output]) => {
+            println!("{}", edit(edits.as_ref(), input.as_ref(), output.as_ref())?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        ("retranslate", [lang, old, translated, new, output]) => {
+            let lang = match lang.to_str() {
+                Some("en") => Language::English,
+                Some("ja") => Language::Japanese,
+                _ => bail!("{HELP}"),
+            };
+            let known = Known::from_files(&Document::open(old)?, &Document::open(translated)?)?;
+            let mut book = Book::open(new)?;
+            let lines = book.translate_changes(&known, lang, |_| true)?;
+            book.save_translation(output, lang)?;
+            println!(
+                "{}",
+                json!({"status": "translated", "translated_lines": lines})
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        ("export", [format, out, paths @ ..]) if !paths.is_empty() => {
+            let format = match format.to_str() {
+                Some("docx") => Format::Word,
+                Some("xlsx") => Format::Excel,
+                Some("md") => Format::Markdown,
+                _ => bail!("{HELP}"),
+            };
+            return Ok(report(paths, |index, path| {
+                export(format, out.as_ref(), index, path)
+            }));
+        }
         ("inspect", [_, ..]) => (Task::Inspect, None, rest),
         ("ocr" | "en" | "ja" | "en-compact" | "ja-compact", [out, paths @ ..])
             if !paths.is_empty() =>
@@ -81,22 +183,24 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
         }
         _ => bail!("{HELP}"),
     };
-    let mut failed = false;
+    Ok(report(paths, |index, path| {
+        Ok(json!(process_file(path, task, index, directory)?))
+    }))
+}
+
+/// Print one line for each file, including the files that fail.
+fn report(paths: &[OsString], process: impl Fn(usize, &Path) -> Result<Value>) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
     for (index, path) in paths.iter().enumerate() {
-        let outcome = process_file(Path::new(path), task, index, directory).unwrap_or_else(|err| {
-            failed = true;
+        let mut entry = process(index, Path::new(path)).unwrap_or_else(|err| {
+            code = ExitCode::FAILURE;
             eprintln!("{} 件目の処理失敗　{err}", index + 1);
-            Outcome::Failed
+            json!(Outcome::Failed)
         });
-        let mut entry = json!(outcome);
         entry["index"] = json!(index + 1);
         println!("{entry}");
     }
-    Ok(if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    code
 }
 
 fn main() -> ExitCode {

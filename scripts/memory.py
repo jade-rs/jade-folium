@@ -17,18 +17,17 @@ with tempfile.TemporaryDirectory() as tmp:
     for path in files[1:]:
         shutil.copyfile(files[0], path)
     print("PDF bytes:", files[0].stat().st_size)
-    print("files parent_bytes helper_bytes")
+    print("files peak_bytes")
     for _ in range(5):
         for count, samples in runs.items():
             result = subprocess.check_output([binary, *files[:count]], text=True)
-            completed, parent, helper = map(int, result.split())
-            if completed != count or min(parent, helper) <= 0:
+            completed, peak = map(int, result.split())
+            if completed != count or peak <= 0:
                 raise RuntimeError(result)
             print(result.strip(), flush=True)
-            samples.append((parent, helper))
+            samples.append(peak)
 
 for count, samples in runs.items():
-    for name, values in zip(("parent", "helper"), zip(*samples)):
-        mib = [value / 2**20 for value in values]
-        print(f"{count} {name} median {statistics.median(mib):.2f} MiB "
-              f"range {min(mib):.2f}–{max(mib):.2f}")
+    mib = [value / 2**20 for value in samples]
+    print(f"{count} median {statistics.median(mib):.2f} MiB "
+          f"range {min(mib):.2f}–{max(mib):.2f}")

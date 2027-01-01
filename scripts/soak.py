@@ -49,8 +49,6 @@ def stage_runtime(folder, model):
             "compact": "Hy-MT3-1.8B.i1-IQ3_XS.gguf"}[model]
     for file in ("llama-completion", name):
         shutil.copy(Path("translation") / file, translation)
-    subprocess.run(["swiftc", "-O", "crates/folium-pdf/src/Pdf.swift",
-                    "-o", folder / "folium-pdf"], check=True)
 
 
 @contextmanager

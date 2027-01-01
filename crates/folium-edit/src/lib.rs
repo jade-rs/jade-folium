@@ -1,135 +1,249 @@
-//! Rearrange original PDF pages without rasterizing their text.
-//! Page indices and positions start at zero. Save a copy before closing the editor.
+//! Edit pages and their contents with one undo history, recover edits after a crash, and
+//! check the result against the original before writing a new file.
 use anyhow::{Context, Result, ensure};
+pub use folium_engine::{
+    Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Format, Ink, Mark, Note, Pdf, Picture,
+    Place, Session, Shape, Style, TextRun, image_size,
+};
+use folium_pdf::{guarded, persist_new, write_new};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-    io::Write,
+    fs,
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    sync::Arc,
 };
 
-const MAX_PAGES: usize = 200;
+const MAX_RECOVERY_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Each history entry maps output positions to original page indices.
-/// Editing after undo discards the redo branch. Invalid edits leave history intact.
-#[derive(Clone)]
+/// Edits not saved yet. They hold document text, so the file is readable by its owner only.
+pub struct Recovery {
+    path: PathBuf,
+    digest: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record<E> {
+    version: u32,
+    digest: String,
+    edits: E,
+}
+
+impl Recovery {
+    /// Recovery data in `folder` for a file with this content, whatever its name.
+    pub fn new(folder: &Path, source: &[u8]) -> Self {
+        let digest = format!("{:x}", Sha256::digest(source));
+        Self {
+            path: folder.join(format!("{digest}.edits.json")),
+            digest,
+        }
+    }
+
+    /// The edits left by a session that ended without saving.
+    pub fn load(&self) -> Result<Vec<Edit>> {
+        let file = match fs::File::open(&self.path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            file => file?,
+        };
+        ensure!(
+            file.metadata()?.len() <= MAX_RECOVERY_BYTES,
+            "編集の復旧データが大きすぎます"
+        );
+        let record: Record<Vec<Edit>> = serde_json::from_reader(io::BufReader::new(file))
+            .context("編集の復旧データを読み込めません")?;
+        ensure!(
+            record.version == 1 && record.digest == self.digest,
+            "編集の復旧データが文書と一致しません"
+        );
+        Ok(record.edits)
+    }
+
+    fn save(&self, session: &Session) -> Result<()> {
+        let edits: Vec<&Edit> = session.edits().collect();
+        if edits.is_empty() {
+            return self.clear();
+        }
+        let folder = self
+            .path
+            .parent()
+            .context("復旧データの保存先がありません")?;
+        fs::create_dir_all(folder)?;
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer(
+            io::BufWriter::new(&mut file),
+            &Record {
+                version: 1,
+                digest: self.digest.clone(),
+                edits,
+            },
+        )?;
+        file.persist(&self.path)?;
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
+    }
+}
+
 pub struct Editor {
-    history: Vec<Vec<usize>>,
-    current: usize,
+    session: Session,
+    recovery: Option<Recovery>,
 }
 
 impl Editor {
-    pub fn new(page_count: usize) -> Result<Self> {
-        ensure!(
-            (1..=MAX_PAGES).contains(&page_count),
-            "1〜200 ページの PDF を選択してください"
-        );
+    pub fn new(source: &[u8]) -> Result<Self> {
         Ok(Self {
-            history: vec![(0..page_count).collect()],
-            current: 0,
+            session: guarded(|| Session::open(source.to_vec()))?,
+            recovery: None,
         })
     }
 
-    pub fn pages(&self) -> &[usize] {
-        &self.history[self.current]
+    /// Continue from recovery data if there is any, and keep it up to date from here on.
+    pub fn recoverable(source: &[u8], folder: &Path) -> Result<Self> {
+        let recovery = Recovery::new(folder, source);
+        let edits = recovery.load()?;
+        Ok(Self {
+            session: guarded(|| Session::restore(source.to_vec(), edits))?,
+            recovery: Some(recovery),
+        })
     }
 
+    /// Read text, images and fields of the document as it is now.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+    pub fn view(&self) -> &Pdf {
+        self.session.view()
+    }
+    pub fn file(&self) -> &Arc<Vec<u8>> {
+        self.session.file()
+    }
+    pub fn pages(&self) -> Vec<Place> {
+        self.session.pages()
+    }
     pub fn is_modified(&self) -> bool {
-        self.pages() != self.history[0]
+        self.session.can_undo()
     }
-
-    fn commit(&mut self, pages: Vec<usize>) -> bool {
-        if pages == self.pages() {
-            return false;
-        }
-        self.history.truncate(self.current + 1);
-        self.history.push(pages);
-        self.current += 1;
-        true
-    }
-
-    /// Move a page to its final position.
-    pub fn move_page(&mut self, from: usize, to: usize) -> bool {
-        let mut pages = self.pages().to_vec();
-        if from >= pages.len() || to >= pages.len() {
-            return false;
-        }
-        let page = pages.remove(from);
-        pages.insert(to, page);
-        self.commit(pages)
-    }
-
-    /// Insert a copy immediately after the specified position.
-    pub fn duplicate(&mut self, at: usize) -> bool {
-        let mut pages = self.pages().to_vec();
-        if at >= pages.len() || pages.len() == MAX_PAGES {
-            return false;
-        }
-        pages.insert(at + 1, pages[at]);
-        self.commit(pages)
-    }
-
-    pub fn remove(&mut self, at: usize) -> bool {
-        let mut pages = self.pages().to_vec();
-        if at >= pages.len() || pages.len() == 1 {
-            return false;
-        }
-        pages.remove(at);
-        self.commit(pages)
-    }
-
     pub fn can_undo(&self) -> bool {
-        self.current > 0
+        self.session.can_undo()
     }
     pub fn can_redo(&self) -> bool {
-        self.current + 1 < self.history.len()
+        self.session.can_redo()
     }
 
-    pub fn undo(&mut self) -> bool {
-        if !self.can_undo() {
-            return false;
+    fn record(&self) -> Result<()> {
+        match &self.recovery {
+            Some(recovery) => recovery
+                .save(&self.session)
+                .context("編集の復旧データを保存できません"),
+            None => Ok(()),
         }
-        self.current -= 1;
-        true
     }
 
-    pub fn redo(&mut self) -> bool {
-        if !self.can_redo() {
-            return false;
+    /// Apply one edit. If it fails, the document and its history stay as they were.
+    /// Returns the fonts used in place of the document's own.
+    pub fn apply(&mut self, edit: Edit) -> Result<Vec<String>> {
+        let fonts = guarded(|| self.session.apply(edit))?;
+        self.record()?;
+        Ok(fonts)
+    }
+
+    pub fn undo(&mut self) -> Result<bool> {
+        let changed = guarded(|| self.session.undo())?;
+        self.record()?;
+        Ok(changed)
+    }
+
+    pub fn redo(&mut self) -> Result<bool> {
+        let changed = guarded(|| self.session.redo())?;
+        self.record()?;
+        Ok(changed)
+    }
+
+    fn arrange(&mut self, change: impl FnOnce(&mut Vec<usize>)) -> Result<bool> {
+        let count = self.view().sizes().len();
+        let mut order: Vec<usize> = (0..count).collect();
+        change(&mut order);
+        if order.iter().copied().eq(0..count) {
+            return Ok(false);
         }
-        self.current += 1;
-        true
+        self.apply(Edit::Arrange(order))?;
+        Ok(true)
     }
 
-    /// Export a new PDF from the original bytes. This does not apply redactions
-    /// or guarantee preservation of bookmarks, forms or digital signatures.
-    pub fn save(&self, source: &[u8], path: &Path) -> Result<()> {
-        ensure!(
-            source.len() <= 50 * 1024 * 1024,
-            "50 MiB 以下の PDF を選択してください"
-        );
-        let mut child = Command::new(helper()?)
-            .arg(self.history[0].len().to_string())
-            .args(self.pages().iter().map(usize::to_string))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("ページ編集ツールを起動できません")?;
-        let sent = child.stdin.take().unwrap().write_all(source);
-        let output = child.wait_with_output()?;
-        ensure!(
-            output.status.success() && output.stdout.starts_with(b"%PDF-"),
-            "PDF を編集できません。{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        sent?;
-        folium_pdf::write_new(path, &output.stdout)
+    /// Move a page to its final position. An invalid position changes nothing.
+    pub fn move_page(&mut self, from: usize, to: usize) -> Result<bool> {
+        self.arrange(|order| {
+            if from < order.len() && to < order.len() {
+                let page = order.remove(from);
+                order.insert(to, page);
+            }
+        })
     }
-}
 
-fn helper() -> Result<PathBuf> {
-    if option_env!("FOLIUM_DISTRIBUTION").is_some() {
-        return Ok(std::env::current_exe()?.with_file_name("folium-edit-pdf"));
+    /// Insert a copy of a page after it.
+    pub fn duplicate(&mut self, at: usize) -> Result<bool> {
+        self.arrange(|order| {
+            if at < order.len() && order.len() < folium_engine::MAX_PAGES {
+                order.insert(at + 1, at);
+            }
+        })
     }
-    Ok(env!("EDIT_HELPER").into())
+
+    /// Remove a page, except the last one left.
+    pub fn remove(&mut self, at: usize) -> Result<bool> {
+        self.arrange(|order| {
+            if at < order.len() && order.len() > 1 {
+                order.remove(at);
+            }
+        })
+    }
+
+    /// Require every page no edit touched to look as it does in the original.
+    pub fn check(&self) -> Result<()> {
+        guarded(|| {
+            let original = Pdf::open(self.session.original().to_vec())?;
+            for (page, place) in self.pages().iter().enumerate() {
+                if let Place {
+                    origin: Some(origin),
+                    touched: false,
+                } = *place
+                {
+                    ensure!(
+                        self.view().looks_like(page, &original, origin)?,
+                        "編集していない {} ページ目の見た目が原本と異なります",
+                        page + 1
+                    );
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Check the result and write it to a new file. The original is never changed.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.check()?;
+        write_new(path, self.file())?;
+        self.finish()
+    }
+
+    /// Write some pages, by position, to a new file.
+    pub fn save_pages(&self, pages: &[usize], path: &Path) -> Result<()> {
+        write_new(path, &folium_pdf::arranged_pdf(self.file(), pages)?)
+    }
+
+    pub fn export(&self, format: Format, path: &Path) -> Result<()> {
+        let bytes = guarded(|| self.view().export(format))?;
+        persist_new(path, &bytes, format.extension())
+    }
+
+    /// Forget the recovery data, after saving or when the edits are thrown away.
+    pub fn finish(&self) -> Result<()> {
+        self.recovery.as_ref().map_or(Ok(()), Recovery::clear)
+    }
 }

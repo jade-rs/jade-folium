@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::{
     batch::{Checkpoint, Outcome, Queue, Task},
     files::{output_name, process_file},

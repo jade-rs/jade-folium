@@ -1,0 +1,9 @@
+[package]
+name = "folium-check"
+version = "0.1.0"
+edition = "2024"
+description = "Arithmetic checks for Japanese invoices, and likely misreadings in recognized text."
+
+[dependencies]
+folium-layout = { path = "../folium-layout" }
+serde = { version = "1", features = ["derive"] }

@@ -5,9 +5,13 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+folium-engine = { path = "../folium-engine" }
 folium-pdf = { path = "../folium-pdf" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
 
 [dev-dependencies]
-serde_json = "1"
-tempfile = "3"
+folium-layout = { path = "../folium-layout" }
 tenkei = "=0.1.0"

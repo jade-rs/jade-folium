@@ -15,3 +15,10 @@ pub fn plain_text(lines: &[Line]) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// Text for matching: full-width letters and digits, half-width kana and vertical forms become
+/// the ordinary ones. A PDF often returns another form than the one that was written.
+pub fn folded(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfkc().collect()
+}

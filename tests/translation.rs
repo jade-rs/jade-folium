@@ -1,6 +1,7 @@
+#![cfg(target_os = "macos")]
 use anyhow::Result;
 use folium::{
-    Book, Engines,
+    Book, Engines, Known,
     Language::{English, Japanese},
     Operation,
     TranslationModel::{Compact, Standard},
@@ -277,6 +278,92 @@ if [ "$(/usr/bin/wc -l < "$0.log")" -eq 2 ]; then exec /bin/sleep 12; fi
     tenkei::compare("retry", &expected, &actual).unwrap();
     for log in ["release/ndlocr-lite-rs.log", "llama-completion.log"] {
         assert_eq!(fs::read_to_string(root.join(log))?.lines().count(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_revision_keeps_earlier_translations_and_translates_the_rest() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for name in ["sample", "revision"] {
+        let script = format!("examples/{name}.swift");
+        let status = Command::new("swift")
+            .arg(script)
+            .arg(root.join(format!("{name}.pdf")))
+            .status()?;
+        assert!(status.success());
+    }
+    fs::write(root.join("Hy-MT3-1.8B-Q4_K_M.gguf"), b"")?;
+    let runner = root.join("llama-completion");
+    fs::write(
+        &runner,
+        "#!/bin/sh\nset -eu\n/bin/cat >> \"$0.log\"\necho 'Translated [end of text]'\n",
+    )?;
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    let open = |name: &str| {
+        Book::with_engines(
+            root.join(name),
+            Engines {
+                translator: Translator::new(root),
+                ..Default::default()
+            },
+        )
+    };
+    let mut before = open("sample.pdf")?;
+    let mut after = open("revision.pdf")?;
+    assert!(
+        after
+            .translate_changes(&before.known_translations(English), English, |_| true)
+            .is_err()
+    );
+    before.translate_all(English)?;
+    before.correct_translation(0, English, 0, "Service agreement")?;
+    let known: Vec<_> = (0..before.pages().len())
+        .flat_map(|page| before.source_lines(page).unwrap().to_vec())
+        .map(|line| line.text)
+        .collect();
+    let log = root.join("llama-completion.log");
+    fs::remove_file(&log)?;
+
+    let known_lines = before.known_translations(English);
+    let count = after.translate_changes(&known_lines, English, |_| true)?;
+    let sent = fs::read_to_string(&log)?;
+    let mut fresh = 0;
+    for page in 0..after.pages().len() {
+        let source = after.source_lines(page).unwrap();
+        let done = after.pages()[page].translated_lines(English).unwrap();
+        assert_eq!(source.len(), done.len());
+        for (source, done) in source.iter().zip(done) {
+            assert_eq!(source.bounds, done.bounds);
+            if known.contains(&source.text) {
+                assert!(!sent.contains(&source.text), "{}", source.text);
+            } else {
+                fresh += 1;
+            }
+        }
+    }
+    assert!(fresh > 0 && count == fresh, "{count} {fresh}");
+    assert!(
+        after.pages()[0]
+            .translation(English)
+            .unwrap()
+            .starts_with("Service agreement")
+    );
+
+    // The saved files of the earlier version are enough.
+    let copy = root.join("en.pdf");
+    before.save_translation(&copy, English)?;
+    let original = Document::open(root.join("sample.pdf"))?;
+    let known_lines = Known::from_files(&original, &Document::open(&copy)?)?;
+    let mut again = open("revision.pdf")?;
+    let count = again.translate_changes(&known_lines, English, |_| true)?;
+    assert_eq!(count, fresh);
+    for page in 0..after.pages().len() {
+        assert_eq!(
+            again.pages()[page].translation(English),
+            after.pages()[page].translation(English)
+        );
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+folium-paths = { path = "../folium-paths" }
 base64 = "0.22"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }

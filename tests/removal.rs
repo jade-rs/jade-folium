@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use folium::{
     Book,
     pdf::{inspect_masks, save_masks},

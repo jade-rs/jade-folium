@@ -4,13 +4,8 @@ mod translation;
 use super::*;
 use icons::icon;
 use std::time::Duration;
+use theme::*;
 
-const INK: u32 = 0x212427;
-const MUTED: u32 = 0x666c69;
-const LINE: u32 = 0xe3e6e4;
-const HOVER: u32 = 0xf0f2f1;
-const GREEN: u32 = 0x116952;
-const PALE: u32 = 0xe9f5ee;
 pub(super) const LEVELS: [f32; 5] = [1., 1.25, 1.5, 2., 3.];
 
 fn row() -> Div {
@@ -27,6 +22,19 @@ fn separator() -> Div {
 }
 fn panel() -> Div {
     div().flex().flex_col().gap_4().p_5()
+}
+/// A control under its name.
+fn labeled(label: &'static str, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(muted(label))
+        .child(control)
+}
+/// The track that holds `segment` buttons.
+fn segments() -> Div {
+    row().gap_0().rounded(px(9.)).bg(rgb(SUNKEN)).p(px(3.))
 }
 fn spin() -> impl IntoElement {
     icon("spinner").with_animation(
@@ -50,6 +58,21 @@ impl Folium {
                 el.hover(|s| s.bg(rgb(HOVER))).active(|s| s.bg(rgb(LINE)))
             })
     }
+    /// An outlined control, for actions beside the main one.
+    fn secondary(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: Action,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.control(id, label, action, enabled, cx)
+            .h(px(36.))
+            .bg(white())
+            .border_1()
+            .border_color(rgb(LINE))
+    }
     fn button(
         &self,
         id: &'static str,
@@ -64,11 +87,11 @@ impl Folium {
             .justify_center()
             .h(px(32.))
             .px_3()
-            .rounded(px(7.))
+            .rounded(px(8.))
             .flex_none()
             .font_weight(FontWeight::MEDIUM)
             .when(!label.is_empty(), |el| el.child(label))
-            .when(!active, |el| el.opacity(0.42))
+            .when(!active, |el| el.opacity(0.38))
             .when(active, |el| {
                 el.cursor_pointer()
                     .on_click(cx.listener(move |app, _, _, cx| app.act(action, cx)))
@@ -84,11 +107,11 @@ impl Folium {
     ) -> Stateful<Div> {
         self.button(id, label, action, enabled, cx)
             .h(px(36.))
-            .bg(rgb(GREEN))
+            .bg(rgb(INK))
             .text_color(white())
             .when(enabled && self.busy.is_none(), |el| {
-                el.hover(|s| s.bg(rgb(0x0e523f)))
-                    .active(|s| s.bg(rgb(0x0d4436)))
+                el.hover(|s| s.bg(rgb(INK_HOVER)))
+                    .active(|s| s.bg(rgb(INK_HOVER)))
             })
     }
     fn tool(
@@ -129,7 +152,7 @@ impl Folium {
     fn header(&self, cx: &Context<Self>) -> Div {
         let mut bar = row()
             .h(px(56.))
-            .pl(px(92.))
+            .pl(px(if cfg!(target_os = "macos") { 92. } else { 16. }))
             .pr_4()
             .gap_3()
             .flex_none()
@@ -145,7 +168,7 @@ impl Folium {
                 )
                 .child(separator())
                 .child(heading(if self.view == View::Edit {
-                    "ページ編集"
+                    "編集"
                 } else if self.view == View::Compare {
                     "文書比較"
                 } else {
@@ -210,7 +233,7 @@ impl Folium {
                 row()
                     .gap_1()
                     .child(icon("lock").size(px(14.)).text_color(rgb(MUTED)))
-                    .child(muted("ローカル処理")),
+                    .child(muted("この端末の中だけで処理")),
             )
         }
         if self.view != View::Reader {
@@ -218,13 +241,7 @@ impl Folium {
         }
         if self.busy.is_none() {
             if self.book.is_some() {
-                bar = bar.child(self.control(
-                    "edit",
-                    "ページ編集",
-                    Action::Edit(Edit::Open),
-                    true,
-                    cx,
-                ));
+                bar = bar.child(self.control("edit", "編集", Action::Edit(Edit::Open), true, cx));
                 bar = bar.child(self.control(
                     "compare",
                     "文書比較",
@@ -238,9 +255,8 @@ impl Folium {
         if self.book.is_some() {
             bar = bar
                 .child(
-                    self.control("open", "", Action::Open, true, cx)
-                        .border_1()
-                        .border_color(rgb(LINE))
+                    self.secondary("open", "", Action::Open, true, cx)
+                        .h(px(32.))
                         .child(icon("folder"))
                         .child("開く"),
                 )
@@ -251,6 +267,92 @@ impl Folium {
                 );
         }
         bar
+    }
+    fn welcome(&self, cx: &Context<Self>) -> Div {
+        let mut list = div().flex().flex_col().w(px(400.)).flex_none();
+        for (tab, name, title, detail) in [
+            (
+                Tab::Redact,
+                "ink",
+                "墨消しする",
+                "機密情報を消し、残っていないか検査して保存",
+            ),
+            (
+                Tab::Translation,
+                "lang",
+                "翻訳する",
+                "配置を保ったまま、日本語と英語を相互に翻訳",
+            ),
+            (
+                Tab::Text,
+                "scan",
+                "文字を読み取る",
+                "スキャンを OCR し、検索できるようにする",
+            ),
+            (
+                Tab::Fields,
+                "data",
+                "記載情報を探す",
+                "日付、金額、会社名、氏名を一覧にする",
+            ),
+        ] {
+            list = list.child(
+                row()
+                    .id(name)
+                    .gap_4()
+                    .px_4()
+                    .py_4()
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(SUNKEN)))
+                    .active(|s| s.bg(rgb(HOVER)))
+                    .child(icon(name).size(px(20.)).text_color(rgb(GREEN)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(heading(title).text_size(px(14.)))
+                            .child(muted(detail).mt_1()),
+                    )
+                    .child(icon("next").text_color(rgb(MUTED)))
+                    .on_click(cx.listener(move |app, _, _, cx| app.act(Action::Begin(tab), cx))),
+            );
+        }
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(72.))
+            .p(px(40.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(320.))
+                    .flex_none()
+                    .child(
+                        heading("PDF を、\n手元で安全に。")
+                            .text_size(px(34.))
+                            .line_height(px(48.)),
+                    )
+                    .child(
+                        div()
+                            .mt_4()
+                            .text_color(rgb(MUTED))
+                            .line_height(px(23.))
+                            .child("読む、直す、訳す、消す。文書を外部に送らず、この端末の中だけで処理します。"),
+                    )
+                    .child(
+                        row().mt_8().child(
+                            self.primary("open", "PDF を開く", Action::Begin(Tab::Text), true, cx)
+                                .h(px(44.))
+                                .px_6()
+                                .text_size(px(14.)),
+                        ),
+                    )
+                    .child(muted("ドロップでも開けます。50 MiB まで").mt_3()),
+            )
+            .child(list)
     }
     fn paper(
         &self,
@@ -348,7 +450,7 @@ impl Folium {
             .id("pages")
             .w(px(128.))
             .flex_none()
-            .bg(rgb(0xf8f9fa))
+            .bg(rgb(SUNKEN))
             .border_r_1()
             .border_color(rgb(LINE))
             .py_4()
@@ -372,7 +474,7 @@ impl Folium {
                             .border_2()
                             .rounded(px(6.))
                             .border_color(if active { rgb(GREEN) } else { rgba(0) })
-                            .when(!active, |el| el.hover(|s| s.border_color(rgb(0xcad0ce))))
+                            .when(!active, |el| el.hover(|s| s.border_color(rgb(LINE))))
                             .child(thumb),
                     )
                     .child(
@@ -415,9 +517,7 @@ impl Folium {
             .p_1()
             .rounded(px(11.))
             .bg(white())
-            .border_1()
-            .border_color(rgb(LINE))
-            .shadow_sm()
+            .shadow_md()
             .child(self.tool(
                 "prev",
                 Action::Turn(self.page.saturating_sub(1)),
@@ -463,7 +563,7 @@ impl Folium {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(rgb(0xeff0f2))
+            .bg(rgb(CANVAS))
             .child(scroll)
             .child(row().justify_center().pb_4().child(nav))
     }
@@ -522,8 +622,16 @@ impl Folium {
         let empty = text.trim().is_empty();
         let page_no = format!("{} ページ", self.page + 1);
         let scan = || {
-            self.primary("scan", "", Action::Ocr, true, cx)
-                .child(icon("scan").text_color(white()))
+            let (button, color) = if empty {
+                (self.primary("scan", "", Action::Ocr, true, cx), white())
+            } else {
+                (
+                    self.secondary("scan", "", Action::Ocr, true, cx),
+                    rgb(INK).into(),
+                )
+            };
+            button
+                .child(icon("scan").text_color(color))
                 .child("このページを OCR")
         };
         let mut content = panel();
@@ -531,8 +639,8 @@ impl Folium {
             content = content.child(
                 div()
                     .text_size(px(12.))
-                    .rounded_md()
-                    .bg(rgb(0xfff3d9))
+                    .rounded(px(8.))
+                    .bg(rgb(CAUTION))
                     .p_3()
                     .child("本文と訳文には、墨消し前の情報が含まれます。"),
             );
@@ -578,11 +686,13 @@ impl Folium {
                         .child(muted(format!(
                             "文字層のない {missing} ページは OCR が必要です。"
                         )))
-                        .child(
-                            self.control("search-ocr", "全ページを OCR", Action::OcrAll, true, cx)
-                                .border_1()
-                                .border_color(rgb(LINE)),
-                        );
+                        .child(self.secondary(
+                            "search-ocr",
+                            "全ページを OCR",
+                            Action::OcrAll,
+                            true,
+                            cx,
+                        ));
                 }
                 if total == 0 {
                     content = content.child(muted("一致する行がありません。"));
@@ -617,7 +727,7 @@ impl Folium {
                         div()
                             .id(("match", i))
                             .p_3()
-                            .rounded_md()
+                            .rounded(px(8.))
                             .cursor_pointer()
                             .bg(rgb(if active { PALE } else { 0xffffff }))
                             .hover(|s| s.bg(rgb(HOVER)))
@@ -658,10 +768,7 @@ impl Folium {
                 ));
                 if page.has_ocr() && !original.trim().is_empty() {
                     content = content.child(
-                        row()
-                            .rounded(px(10.))
-                            .bg(rgb(HOVER))
-                            .p(px(3.))
+                        segments()
                             .child(self.segment(
                                 "original",
                                 "PDF 本文",
@@ -698,72 +805,56 @@ impl Folium {
                             "OCR 済み　{count} / {} ページ",
                             doc.index.pages
                         )))
-                        .child(
-                            self.control(
-                                "ocr-all",
-                                "全ページを OCR",
-                                Action::OcrAll,
-                                count < doc.index.pages
-                                    || book.pages().iter().any(|p| {
-                                        !p.uses_ocr()
-                                            && p.ocr_lines().is_some_and(|l| !l.is_empty())
-                                    }),
-                                cx,
-                            )
-                            .border_1()
-                            .border_color(rgb(LINE)),
-                        ),
+                        .child(self.secondary(
+                            "ocr-all",
+                            "全ページを OCR",
+                            Action::OcrAll,
+                            count < doc.index.pages
+                                || book.pages().iter().any(|p| {
+                                    !p.uses_ocr() && p.ocr_lines().is_some_and(|l| !l.is_empty())
+                                }),
+                            cx,
+                        )),
                 );
             }
             Tab::Translation => {
-                content = content
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(heading(page_no))
-                            .child(muted("Hy-MT3")),
-                    )
-                    .child(
-                        row()
-                            .rounded(px(10.))
-                            .bg(rgb(HOVER))
-                            .p(px(3.))
-                            .child(self.segment(
-                                "en",
-                                "英語へ",
-                                Action::Language(true),
-                                self.english,
-                                cx,
-                            ))
-                            .child(self.segment(
-                                "ja",
-                                "日本語へ",
-                                Action::Language(false),
-                                !self.english,
-                                cx,
-                            )),
-                    );
+                content = content.child(heading(page_no)).child(labeled(
+                    "翻訳先",
+                    segments()
+                        .child(self.segment(
+                            "en",
+                            "英語へ",
+                            Action::Language(true),
+                            self.english,
+                            cx,
+                        ))
+                        .child(self.segment(
+                            "ja",
+                            "日本語へ",
+                            Action::Language(false),
+                            !self.english,
+                            cx,
+                        )),
+                ));
                 let compact = book.translation_model() == TranslationModel::Compact;
-                content = content.child(
-                    row()
-                        .rounded(px(10.))
-                        .bg(rgb(HOVER))
-                        .p(px(3.))
+                content = content.child(labeled(
+                    "モデル",
+                    segments()
                         .child(self.segment(
                             "model-standard",
-                            "標準  Q4",
+                            "標準",
                             Action::Model(TranslationModel::Standard),
                             !compact,
                             cx,
                         ))
                         .child(self.segment(
                             "model-compact",
-                            "軽量  IQ3",
+                            "軽量",
                             Action::Model(TranslationModel::Compact),
                             compact,
                             cx,
                         )),
-                );
+                ));
                 if compact {
                     content = content.child(muted("軽量版では用語の訳が変わることがあります。保存前に原文と照合してください。"));
                 }
@@ -804,6 +895,13 @@ impl Folium {
                             Action::TranslateAll,
                             true,
                             cx,
+                        ))
+                        .child(self.control(
+                            "retranslate",
+                            "前の版の訳を引き継いで翻訳",
+                            Action::Retranslate,
+                            true,
+                            cx,
                         ));
                 }
                 footer = Some(actions);
@@ -816,15 +914,13 @@ impl Folium {
                             el.child(div().line_height(px(24.)).child(result.to_owned()))
                         })
                         .child(
-                            self.control("copy", "", Action::Copy, true, cx)
-                                .border_1()
-                                .border_color(rgb(LINE))
+                            self.secondary("copy", "", Action::Copy, true, cx)
                                 .child(icon("copy"))
                                 .child("訳文をコピー"),
                         );
                 } else {
                     content = content
-                        .child(self.primary(
+                        .child(self.secondary(
                             "translate",
                             "このページを翻訳",
                             Action::Translate,
@@ -851,7 +947,7 @@ impl Folium {
                     row()
                         .justify_between()
                         .child(heading("文書全体"))
-                        .child(muted("Ruri")),
+                        .child(muted("AI で抽出")),
                 );
                 let missing = (0..doc.index.pages)
                     .filter(|&i| book.text(i).unwrap().trim().is_empty())
@@ -872,10 +968,10 @@ impl Folium {
                                 .id(("field", i))
                                 .px_3()
                                 .py_2()
-                                .rounded_md()
+                                .rounded(px(8.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(HOVER)))
-                                .when(p == self.page, |el| el.bg(rgb(0xf6f8f6)))
+                                .when(p == self.page, |el| el.bg(rgb(SUNKEN)))
                                 .child(
                                     row()
                                         .justify_between()
@@ -913,18 +1009,16 @@ impl Folium {
                             .child(muted(format!("{} 件", self.review.hits().len()))),
                     )
                     .child(
-                        self.control("suggest", "AI で候補を検出", Action::Suggest, true, cx)
-                            .border_1().border_color(rgb(LINE)),
+                        self.secondary("suggest", "AI で候補を検出", Action::Suggest, true, cx),
                     )
-                    .child(muted("Ruri が会社名・氏名・日付・金額を探します。画像のページは先に OCR してください。"))
-                    .child(muted("AI と検索の候補は行全体が対象です。黄色の範囲を確認して選択してください。").mb_2());
+                    .child(muted("会社名、氏名、日付、金額を含む行を探します。黄色の範囲を確認して選んでください。画像のページは先に OCR が必要です。").mb_2());
                 for (i, hit) in self.review.hits().iter().enumerate() {
                     let checked = self.review.selected(i);
                     content = content.child(
                         row()
                             .id(("hit", i))
                             .p_3()
-                            .rounded_lg()
+                            .rounded(px(10.))
                             .gap_3()
                             .border_1()
                             .cursor_pointer()
@@ -937,7 +1031,7 @@ impl Folium {
                                     .flex_none()
                                     .rounded(px(4.))
                                     .border_1()
-                                    .border_color(rgb(0xb4bab6))
+                                    .border_color(rgb(EDGE))
                                     .when(checked, |el| {
                                         el.bg(rgb(GREEN))
                                             .border_color(rgb(GREEN))
@@ -959,12 +1053,16 @@ impl Folium {
                 let save = self
                     .primary("save", "", Action::Save, n > 0 && self.image.is_some(), cx)
                     .child(icon("save").text_color(white()))
-                    .child("別名で PDF を保存");
-                let warning = "全ページを画像化し、文字層・注釈と選択範囲の黒塗りを検査します。検出漏れは確認できません。";
+                    .child("墨消しして保存");
+                let warning = "保存した PDF は画像になり、文字の検索とコピーはできません。選び忘れは検査できないため、目視でも確認してください。";
                 footer = Some(
                     panel()
                         .gap_3()
-                        .child(heading(format!("選択中　{n} 件")))
+                        .child(heading(if n == 0 {
+                            "まだ選んでいません".into()
+                        } else {
+                            format!("{n} か所を選択中")
+                        }))
                         .child(muted(warning))
                         .child(save)
                         .when(self.receipt.is_some(), |el| {
@@ -1027,7 +1125,7 @@ impl Render for Folium {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xf6f7f5))
+            .bg(white())
             .text_color(rgb(INK))
             .text_size(px(13.))
             .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
@@ -1046,23 +1144,24 @@ impl Render for Folium {
         if let Some(message) = &self.notice
             && self.correction.is_none()
         {
-            let (color, label) = match message {
-                Ok(s) => (GREEN, s),
-                Err(s) => (0xa63d1a, s),
+            let (color, soft, name, label) = match message {
+                Ok(s) => (GREEN, PALE, "check", s),
+                Err(s) => (ALERT, ALERT_SOFT, "alert", s),
             };
             root = root.child(
                 row()
                     .min_h(px(40.))
                     .px_5()
                     .justify_between()
-                    .bg(white())
+                    .bg(rgb(soft))
                     .text_color(rgb(color))
+                    .child(icon(name).text_color(rgb(color)))
                     .child(div().flex_1().child(label.clone()))
                     .child(self.tool("close", Action::Dismiss, true, cx)),
             );
         }
         if self.view == View::Edit {
-            return root.child(self.edit_view(cx));
+            return root.child(self.edit_view(window, cx));
         }
         if self.view == View::Files {
             return root.child(self.files_view(cx));
@@ -1087,29 +1186,7 @@ impl Render for Folium {
                 el.child(self.correction_dialog(book, line, input, cx))
             })
         } else {
-            root.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .bg(white())
-                            .rounded_xl()
-                            .shadow_sm()
-                            .p_4()
-                            .child(icon("mark").size(px(44.)).text_color(rgb(GREEN))),
-                    )
-                    .child(heading("PDF をここにドロップ").text_size(px(17.)))
-                    .child(
-                        self.primary("open", "PDF を選択", Action::Open, true, cx)
-                            .px_6(),
-                    )
-                    .child(muted("50 MiB までの PDF に対応")),
-            )
+            root.child(self.welcome(cx))
         }
     }
 }

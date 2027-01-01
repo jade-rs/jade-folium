@@ -7,6 +7,7 @@ impl Folium {
         let before = self.book.as_ref().unwrap().document();
         let total = pair.changes.len();
         let mut root = panel()
+            .bg(rgb(CANVAS))
             .flex_1()
             .min_h_0()
             .when_some(pair.ocr_note.clone(), |el, note| el.child(muted(note)))
@@ -17,24 +18,19 @@ impl Folium {
             });
         let mut bar = row()
             .justify_between()
-            .child(heading(format!("差分　{total} 件")))
-            .child(
-                self.control(
-                    "replace",
-                    "別の PDF と比較",
-                    Action::Work(Work::Compare),
-                    true,
-                    cx,
-                )
-                .bg(white())
-                .border_1()
-                .border_color(rgb(LINE)),
-            );
+            .child(heading(format!("差分　{total} 件")));
+        let replace = self.secondary(
+            "replace",
+            "別の PDF と比較",
+            Action::Work(Work::Compare),
+            true,
+            cx,
+        );
         let Some(change) = pair.changes.get(pair.index) else {
-            return root.child(bar).child(
+            return root.child(bar.child(replace)).child(
                 panel()
                     .bg(white())
-                    .rounded_lg()
+                    .rounded(px(10.))
                     .child(heading("ページの表示と本文に差分はありません。"))
                     .child(muted(pair.other.path.display().to_string())),
             );
@@ -60,7 +56,7 @@ impl Folium {
                 .child(heading(format!("{} / {total}　{kind}", i + 1)))
                 .child(self.tool("next", Action::Work(Work::Change(i + 1)), i + 1 < total, cx)),
         );
-        root = root.child(bar);
+        root = root.child(bar.child(replace));
         let mut columns = div().flex().flex_1().min_h_0().gap_4();
         for (slot, (doc, page, lines, label, color, bg)) in [
             (
@@ -68,8 +64,8 @@ impl Folium {
                 change.before,
                 &change.removed,
                 "変更前",
-                0x963725,
-                0xffeeea,
+                ALERT,
+                ALERT_SOFT,
             ),
             (
                 &pair.other,
@@ -88,9 +84,7 @@ impl Folium {
                 .flex_1()
                 .min_w_0()
                 .bg(white())
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(LINE))
+                .rounded(px(12.))
                 .child(
                     row()
                         .child(heading(label).text_color(rgb(color)))
@@ -104,7 +98,7 @@ impl Folium {
                 .flex_1()
                 .min_h_0()
                 .p_3()
-                .bg(rgb(0xeff0f2))
+                .bg(rgb(CANVAS))
                 .justify_center()
                 .items_center();
             if let Some(image) = &pair.previews[slot] {
@@ -158,7 +152,7 @@ impl Folium {
                 (format!("{pages} ページ　{lines} 行"), GREEN)
             }
             Some(Outcome::Translated { pages }) => (format!("{pages} ページを翻訳済み"), GREEN),
-            Some(Outcome::Failed) => (format!("失敗　{}", self.jobs.failures[&i]), 0xa63d1a),
+            Some(Outcome::Failed) => (format!("失敗　{}", self.jobs.failures[&i]), ALERT),
             None if self.batch.is_some() && i == queue.results().len() => ("処理中".into(), GREEN),
             _ => ("未処理".into(), MUTED),
         };
@@ -168,7 +162,7 @@ impl Folium {
             .border_b_1()
             .border_color(rgb(LINE))
             .gap_3()
-            .child(muted(format!("{:03}", i + 1)))
+            .child(muted(format!("{:03}", i + 1)).w(px(28.)))
             .child(icon("page").text_color(rgb(MUTED)))
             .child(
                 div().flex_1().min_w_0().truncate().child(
@@ -193,7 +187,7 @@ impl Folium {
         let done = queue.results().len();
         let task = queue.task();
         let saved = self.jobs.checkpoint.is_some();
-        let mut tasks = row().gap_1().rounded_lg().bg(rgb(HOVER)).p_1();
+        let mut tasks = segments();
         for (id, title, choice) in [
             ("inspect", "PDF 検査", FileTask::Inspect),
             ("ocr", "OCR", FileTask::Ocr),
@@ -210,10 +204,10 @@ impl Folium {
                     cx,
                 )
                 .when(task == choice, |el| {
-                    el.bg(white()).text_color(rgb(GREEN)).shadow_sm()
+                    el.bg(white()).text_color(rgb(INK)).shadow_sm()
                 })
                 .when(task != choice && !saved && done == 0, |el| {
-                    el.hover(|s| s.bg(rgb(LINE)))
+                    el.text_color(rgb(MUTED)).hover(|s| s.text_color(rgb(INK)))
                 }),
             );
         }
@@ -226,7 +220,7 @@ impl Folium {
                 cx,
             )
         } else {
-            self.control(
+            self.secondary(
                 "choose",
                 if done > 0 {
                     "新しい一括処理"
@@ -238,8 +232,6 @@ impl Folium {
                 cx,
             )
             .child(icon("folder"))
-            .border_1()
-            .border_color(rgb(LINE))
         };
         let detail = match task {
             FileTask::Inspect => {
@@ -301,12 +293,11 @@ impl Folium {
             .when(done < total || total == 0, |el| {
                 el.child(self.primary("run", run, Action::Work(Work::Run), total > 0, cx))
             });
-        panel().flex_1().min_h_0().child(
+        panel().p_8().flex_1().min_h_0().bg(rgb(CANVAS)).child(
             panel()
+                .p_6()
                 .bg(white())
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(LINE))
+                .rounded(px(12.))
                 .flex_1()
                 .min_h_0()
                 .child(row().justify_between().child(tasks).child(choose))
@@ -320,9 +311,9 @@ impl Folium {
                         el.child(
                             row()
                                 .child(muted(if compact {
-                                    "Hy-MT3 軽量  IQ3"
+                                    "翻訳モデル　軽量"
                                 } else {
-                                    "Hy-MT3 標準  Q4"
+                                    "翻訳モデル　標準"
                                 }))
                                 .when(!saved && done == 0, |el| {
                                     el.child(self.control(
@@ -342,7 +333,7 @@ impl Folium {
                 )
                 .child(muted(detail))
                 .child(muted(
-                    "再開用にファイルのパスと進捗をこの Mac に保存し、完了時に削除します。",
+                    "再開用にファイルのパスと進捗をこの端末に保存し、完了時に削除します。",
                 ))
                 .child(rows)
                 .when_some(self.jobs.directory.as_ref(), |el, dir| {

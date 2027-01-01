@@ -1,0 +1,15 @@
+[package]
+name = "folium-web"
+version = "0.1.0"
+edition = "2024"
+description = "The browser build of folium-engine. Build with web/build.sh."
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+folium-engine = { path = "../folium-engine" }
+reader-core = { git = "https://github.com/anomalyco/darkline", rev = "c4c4f8ed3440bc5cd7a931b9ab23337ed30449f3", default-features = false }
+serde_json = "1"
+# The installed wasm-bindgen command must have the same version. It refuses any other.
+wasm-bindgen = "=0.2.128"

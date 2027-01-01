@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1e1d" media="(prefers-color-scheme: dark)">
+<title>Folium 墨消し漏れ検査</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1 class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9L12 4L21 9L12 14ZM3 13L12 18L21 13M3 17L12 22L21 17"/></svg>Folium</h1>
+  <p id="name">墨消し漏れ検査</p>
+  <label class="button" id="open" hidden><input type="file" accept="application/pdf,.pdf">別の PDF を開く</label>
+</header>
+<main>
+  <div id="welcome">
+    <div class="lead">
+      <div>
+        <h2>その黒塗り、文字が残っていませんか。</h2>
+        <p>黒い四角を重ねただけの PDF からは、下の文字をコピーできます。Folium は隠れた文字、注釈、作成者名、添付ファイルを探し、消し直した PDF を作ります。</p>
+        <div class="start">
+          <label class="button strong"><input type="file" accept="application/pdf,.pdf">PDF を選んで検査する</label>
+          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10H18V20H6ZM8 10V7A4 4 0 0 1 16 7V10"/></svg>ファイルは送信しません。50 MiB まで</p>
+        </div>
+      </div>
+      <figure class="sheet">
+        <div>
+          <b>業務委託契約書</b>
+          <dl>
+            <dt>契約日</dt><dd>2026年4月1日</dd>
+            <dt>委託先</dt><dd><span class="bar">株式会社見本商事</span></dd>
+            <dt>委託料</dt><dd><span class="bar">1,200,000円</span></dd>
+          </dl>
+        </div>
+        <figcaption>見本。黒塗りの下に、文字がそのまま残っています。</figcaption>
+      </figure>
+    </div>
+    <ol class="steps">
+      <li><h2>検査する</h2><p class="note">見た目では消えていても、ファイルに残っている文字を一覧にします。</p></li>
+      <li><h2>選ぶ</h2><p class="note">ページを囲むか、語句を入力して、消す範囲を決めます。</p></li>
+      <li><h2>保存する</h2><p class="note">全ページを画像にして塗りつぶし、文字が残っていないことを確かめて保存します。</p></li>
+    </ol>
+  </div>
+  <div id="pages" hidden role="region" aria-label="ページ" tabindex="0"></div>
+  <aside id="panel" hidden>
+    <section>
+      <h2 id="summary" aria-live="polite"></h2>
+      <ul id="findings"></ul>
+      <button type="button" id="cover" hidden></button>
+      <p id="limits" class="note"></p>
+    </section>
+    <section>
+      <h2>消す範囲を選ぶ</h2>
+      <p class="note">ページの上をドラッグして囲みます。選んだ範囲は、もう一度押すと外れます。保存した PDF は画像になり、文字の検索とコピーはできません。</p>
+      <button type="button" id="draw" aria-pressed="false">指で囲む</button>
+      <form id="search">
+        <input id="query" type="search" aria-label="墨消しする語句" placeholder="語句を含む行を選ぶ">
+        <button>選ぶ</button>
+      </form>
+    </section>
+    <div class="finish">
+      <p id="count" aria-live="polite"></p>
+      <button type="button" id="save" class="strong" disabled>墨消しして保存</button>
+    </div>
+  </aside>
+</main>
+<p id="status" role="status"></p>
+</body>
+</html>

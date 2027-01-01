@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 use anyhow::Result;
 use folium_sdk::Workspace;
 use serde_json::{Value, json};
