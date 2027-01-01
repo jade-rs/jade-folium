@@ -37,7 +37,7 @@ const revise = (message, name, argument, text = "") => busy(message, async () =>
 });
 const apply = (edit, text) => revise("編集を反映しています", "edit", edit, text);
 
-async function refresh() {
+export async function refresh() {
   doc.state = await call("state");
   doc.contents.clear();
   for (const area of [...doc.areas]) area.remove();

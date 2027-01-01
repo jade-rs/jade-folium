@@ -2,6 +2,7 @@ import { $, onFile, openFile, status, useFont } from "./engine.js";
 import { doc, drawing, layPages, pointer, setDoc } from "./pages.js";
 import * as convert from "./convert.js";
 import * as edit from "./edit.js";
+import * as ocr from "./ocr.js";
 import * as redact from "./redact.js";
 
 const LIMIT = 50 * 1024 * 1024;
@@ -38,6 +39,7 @@ for (const [at, tab] of tabs.entries()) {
 }
 
 async function open(file) {
+  await ocr.stop();
   if (edit.unsaved() && !confirm("保存していない編集があります。別の PDF を開きますか？")) return;
   const turn = ++opening;
   if (file.size > LIMIT) return status("50 MiB 以下の PDF を選択してください");
@@ -60,6 +62,7 @@ async function open(file) {
     $("open").hidden = $("pages").hidden = $("panel").hidden = false;
     $("panel").scrollTop = $("pages").scrollTop = 0;
     $("checks").replaceChildren();
+    $("ocr").hidden = true;
     layPages(state.sizes);
     choose("redact");
   } catch (error) {

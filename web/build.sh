@@ -1,6 +1,8 @@
 #!/bin/sh
 # Build the browser version into web/dist. Needs wasm-bindgen-cli and python3.
 # Set FOLIUM_WEB_FONT to a font file that may be distributed to include it.
+# Set FOLIUM_WEB_OCR to a built browser package of ndlocr-lite-rs, with its v2 models in
+# models/, to offer OCR.
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --locked --profile web --target wasm32-unknown-unknown -p folium-web
@@ -19,6 +21,12 @@ fi
 cp web/index.html web/*.js web/style.css "$out/"
 # A Japanese font to offer with the page. Without one, people choose a font of their own.
 cat "${FOLIUM_WEB_FONT:-/dev/null}" >"$out/assets/japanese.font"
+if [ -n "${FOLIUM_WEB_OCR:-}" ]; then
+  mkdir "$out/ocr"
+  cp -R "$FOLIUM_WEB_OCR/." "$out/ocr/"
+fi
+# What the page has to download for OCR. 0 means that this build has none.
+cat "$out"/ocr/*.wasm "$out"/ocr/models/*.onnx 2>/dev/null | wc -c >"$out/assets/ocr.size"
 python3 - "$out/assets" <<'PY'
 import json, pathlib, shutil, struct, subprocess, sys
 
