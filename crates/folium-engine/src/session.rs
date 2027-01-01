@@ -87,26 +87,38 @@ const FAMILIES: [&[&str]; 2] = [
     ],
 ];
 
+/// From one line of set text to the next, in ems.
+pub const LEADING: f64 = 1.4;
+/// Text that is set anew stays this far from the right edge of the page, in points.
+pub const MARGIN: f32 = 24.;
+
 impl Font {
     pub(crate) fn spec(&self) -> Result<FontSpec> {
+        match self {
+            Self::File(Blob(bytes)) => Ok(FontSpec::embedded(bytes.clone(), 0)),
+            Self::Family(name) => self
+                .family()
+                .map(FontSpec::System)
+                .with_context(|| format!("フォント「{name}」が見つかりません")),
+            // Without either, Latin text still works in the font every reader has.
+            Self::Gothic | Self::Mincho => Ok(self.family().map_or(
+                FontSpec::Standard(StandardFont::Helvetica),
+                FontSpec::System,
+            )),
+        }
+    }
+
+    /// The installed family this font is drawn with, if it is one.
+    pub fn family(&self) -> Option<String> {
         let families = match self {
-            Self::File(Blob(bytes)) => return Ok(FontSpec::embedded(bytes.clone(), 0)),
-            Self::Family(name) => {
-                return reader_core::fonts::canonical_family(name)
-                    .map(FontSpec::System)
-                    .with_context(|| format!("フォント「{name}」が見つかりません"));
-            }
+            Self::File(_) => return None,
+            Self::Family(name) => return reader_core::fonts::canonical_family(name),
             Self::Gothic => FAMILIES[0],
             Self::Mincho => FAMILIES[1],
         };
-        // Without either, Latin text still works in the font every reader has.
-        Ok(families
+        families
             .iter()
             .find_map(|name| reader_core::fonts::canonical_family(name))
-            .map_or(
-                FontSpec::Standard(StandardFont::Helvetica),
-                FontSpec::System,
-            ))
     }
 
     /// The font a PDF names if it is installed, or else the nearer of the two Japanese styles.
@@ -1073,6 +1085,29 @@ impl Session {
         })
     }
 
+    /// More lines than the box holds run on below it if the paper there is blank.
+    fn deepened(&self, page: usize, bounds: Bounds, text: &str, style: &Style) -> Result<Bounds> {
+        let [[x, y], [w, h]] = bounds;
+        if style.vertical {
+            return Ok(bounds);
+        }
+        let (width, size) = (f64::from(w), f64::from(style.size));
+        let lines = broken(text, &style.font.spec()?, size, width, width)?.len();
+        let more = (size * (1.15 + (lines as f64 - 1.) * LEADING)) as f32 - h;
+        if lines < 2 || more <= 0.5 || more > y {
+            return Ok(bounds);
+        }
+        // The letters above may reach a little under their box.
+        let below = [[x, y - more], [w, (more - style.size * 0.2).max(1.)]];
+        let image = self.view.render(page, 2.)?;
+        let blank = raster::uniform(&image, below, self.view.size(page)?).is_some();
+        Ok(if blank {
+            [[x, y - more], [w, h + more]]
+        } else {
+            bounds
+        })
+    }
+
     fn set(&self, page: usize, bounds: Bounds, text: &str, style: &Style) -> Result<Vec<Op>> {
         let rect = self.rect(page, bounds)?;
         let size = f64::from(style.size);
@@ -1089,7 +1124,6 @@ impl Session {
             return vertical::set(page, text, rect, &look);
         }
         let [x0, y0, x1, y1] = rect;
-        const LEADING: f64 = 1.4;
         let lines = broken(text, &font, size, x1 - x0, x1 - x0)?.len();
         let height = size * (1.15 + (lines as f64 - 1.) * LEADING);
         // A single line may stand in a box as tight as its letters, such as the line it replaces.
@@ -1100,7 +1134,11 @@ impl Session {
             "文字が枠に収まりません。枠を広げるか、文字を小さくしてください"
         );
         // Japanese letters stand 0.88 em over the baseline and reach 0.12 em under it.
-        let top = if over > 0. { y1 - size } else { y0 };
+        let top = if lines == 1 && over > 0. {
+            y1 - size
+        } else {
+            y0
+        };
         // Darkline puts the first baseline an ascent below the box's top.
         let top = top + 0.88 * size - fonts::vertical_metrics(&font, size).0;
         Ok(vec![Op::AddText {
@@ -1123,7 +1161,8 @@ impl Session {
         }])
     }
 
-    /// One line too long for its box runs on to the right if the paper there is blank.
+    /// One line too long for its box runs on to the right if the paper there is blank, but not
+    /// into the margin of the page.
     fn extended(&self, page: usize, bounds: Bounds, text: &str, style: &Style) -> Result<Bounds> {
         let [[x, y], [w, h]] = bounds;
         if style.vertical || style.align != Align::Left || h > style.size * 2. {
@@ -1132,9 +1171,10 @@ impl Session {
         let font = style.font.spec()?;
         let needed = fonts::measure(&font, text.trim_end(), style.size.into())? as f32 + 1.;
         let size = self.view.size(page)?;
-        if text.trim_end().contains('\n') || needed <= w || x + needed > size[0] {
+        if text.trim_end().contains('\n') || needed <= w {
             return Ok(bounds);
         }
+        let needed = needed.min((size[0] - MARGIN - x).max(w));
         // Stay clear of what comes next by a quarter of a letter.
         let next = [[x + w + 1., y], [needed - w + style.size * 0.25, h]];
         let blank = raster::uniform(&self.view.render(page, 2.)?, next, size).is_some();
@@ -1163,6 +1203,7 @@ impl Session {
         let mut area = union(areas);
         if !text.trim().is_empty() {
             area = self.extended(page, area, text, style)?;
+            area = self.deepened(page, area, text, style)?;
             ops.extend(self.set(page, area, text, style)?);
         }
         Ok((ops, area))
@@ -1423,11 +1464,19 @@ impl Session {
         })
     }
 
-    /// The color of a line's letters, for text set in their place.
     pub fn ink(&self, page: usize, bounds: Bounds) -> Result<[f32; 3]> {
+        Ok(self.ink_and_paper(page, bounds)?[0])
+    }
+
+    /// The colors of a line's letters and of the paper behind them, for text set in their place.
+    pub fn ink_and_paper(&self, page: usize, bounds: Bounds) -> Result<[[f32; 3]; 2]> {
         self.rect(page, bounds)?;
         let image = self.view.render(page, 2.)?;
-        Ok(raster::ink(&image, bounds, self.view.size(page)?).map(|v| f32::from(v) / 255.))
+        let size = self.view.size(page)?;
+        let column = bounds[1][1] > bounds[1][0];
+        let ink = raster::ink(&image, bounds, size);
+        let paper = raster::paper(&image, bounds, size, column);
+        Ok([ink, paper].map(|color| color.map(|v| f32::from(v) / 255.)))
     }
 
     /// Set a run's words. If its embedded font lacks one of them, the whole run takes the nearest

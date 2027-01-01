@@ -1,4 +1,5 @@
 use super::*;
+use crate::search::Face;
 use folium::{
     compare,
     layout::Line,
@@ -6,8 +7,8 @@ use folium::{
 };
 use folium_check::{Finding, Kind, amounts, misreadings};
 use folium_edit::{
-    Align, Edit as Change, Editor, Field, FieldKind, FieldValue, Font, Format, Ink, Mark, Note,
-    Picture, Place, Shape, Style, TextRun, image_size,
+    Align, Edit as Change, Editor, Field, FieldKind, FieldValue, Font, Format, Ink, LEADING,
+    MARGIN, Mark, Note, Picture, Place, Shape, Style, TextRun, image_size,
 };
 use gpui::{Bounds, Point};
 use std::{cell::Cell, path::Path, rc::Rc};
@@ -34,9 +35,30 @@ enum Target {
     },
     /// Dragged from the first point to the second.
     Area([f32; 2], [f32; 2]),
+    /// New text, typed from this top left corner.
+    Box([f32; 2]),
     Picture(Picture),
     Note(Note),
     Field(Field),
+}
+
+/// Text typed where it stands on the page, in points from the page's bottom left.
+pub(crate) struct OnPage {
+    left: f32,
+    /// The top of the first row.
+    top: f32,
+    width: f32,
+    size: f32,
+    row: f32,
+    /// Takes line breaks. Otherwise Enter ends typing.
+    pub(crate) breaks: bool,
+}
+
+/// What to do once the text being typed is in the document.
+#[derive(Clone, Copy)]
+enum Next {
+    Pick([f32; 2]),
+    Act(Edit),
 }
 
 impl Target {
@@ -44,6 +66,7 @@ impl Target {
         match self {
             Self::Text { areas, .. } => areas.clone(),
             Self::Area(a, b) => vec![spanned(*a, *b)],
+            Self::Box([x, y]) => vec![[[*x, *y], [0.; 2]]],
             Self::Picture(picture) => vec![picture.bounds],
             Self::Note(note) => vec![note.bounds],
             Self::Field(field) => field.bounds.into_iter().collect(),
@@ -56,7 +79,8 @@ struct Shown {
     file: Arc<Vec<u8>>,
     places: Vec<Place>,
     sizes: Vec<[f32; 2]>,
-    image: Arc<Image>,
+    /// Decoded ahead, so that the page does not turn blank after each change.
+    image: Arc<RenderImage>,
     lines: Vec<Line>,
     runs: Vec<TextRun>,
     paragraphs: Vec<(Vec<Area>, String)>,
@@ -68,14 +92,18 @@ struct Shown {
 }
 
 impl Shown {
-    fn read(editor: &Editor, page: usize) -> anyhow::Result<Self> {
+    fn read(
+        editor: &Editor,
+        page: usize,
+        decode: impl FnOnce(Image) -> anyhow::Result<Arc<RenderImage>>,
+    ) -> anyhow::Result<Self> {
         guarded(|| {
             let (view, session) = (editor.view(), editor.session());
             Ok(Self {
                 file: editor.file().clone(),
                 places: editor.pages(),
                 sizes: view.sizes().to_vec(),
-                image: Arc::new(Image::from_bytes(ImageFormat::Png, view.page_image(page)?)),
+                image: decode(Image::from_bytes(ImageFormat::Png, view.page_image(page)?))?,
                 lines: view.lines(page)?.to_vec(),
                 // A page whose content cannot be taken apart can still be drawn on.
                 runs: session.runs(page).unwrap_or_default(),
@@ -106,6 +134,13 @@ pub(crate) struct Draft {
     zoom: usize,
     inputs: Inputs,
     target: Option<Target>,
+    /// The target's text on the page, and as it was put into the input.
+    before: String,
+    loaded: String,
+    /// Behind the target's letters.
+    paper: [f32; 3],
+    bold: bool,
+    next: Option<Next>,
     style: Style,
     /// The style of the picked text before the user changed anything.
     picked: Style,
@@ -190,6 +225,91 @@ impl Draft {
         self.inputs.text.read(cx).query().to_owned()
     }
 
+    /// Where the target's text is typed on the page, unless only the panel can take it.
+    pub(crate) fn on_page(&self, cx: &App) -> Option<OnPage> {
+        let style = &self.style;
+        let restyled = self.restyled(cx);
+        Some(match self.target.as_ref()? {
+            Target::Text {
+                areas, paragraph, ..
+            } if !style.vertical && !self.picked.vertical => {
+                let (first, last) = (areas[0], areas[areas.len() - 1]);
+                let left = areas.iter().map(|a| a[0][0]).fold(f32::MAX, f32::min);
+                let right = areas.iter().map(|a| a[0][0] + a[1][0]);
+                let right = right.fold(f32::MIN, f32::max);
+                let row = if areas.len() > 1 && !restyled {
+                    (first[0][1] - last[0][1]) / (areas.len() - 1) as f32
+                } else {
+                    style.size * LEADING as f32
+                };
+                OnPage {
+                    left,
+                    top: first[0][1] + first[1][1] / 2. + row / 2.,
+                    // The engine lets a line reach this much over its end.
+                    width: if *paragraph {
+                        right - left + style.size * 0.1
+                    } else {
+                        (right - left).max(self.shown.sizes[self.page][0] - MARGIN - left)
+                    },
+                    size: style.size,
+                    row,
+                    breaks: *paragraph,
+                }
+            }
+            Target::Box([x, y]) => OnPage {
+                left: *x,
+                top: *y,
+                width: self.shown.sizes[self.page][0] - x - MARGIN,
+                size: style.size,
+                row: style.size * LEADING as f32,
+                breaks: true,
+            },
+            Target::Field(Field {
+                kind: FieldKind::Text { multiline },
+                bounds: Some([[x, y], [w, h]]),
+                ..
+            }) => {
+                let size = (h * 0.7).clamp(4., 12.);
+                let row = size * LEADING as f32;
+                OnPage {
+                    left: x + 2.,
+                    top: if *multiline {
+                        y + h - 2.
+                    } else {
+                        y + h / 2. + row / 2.
+                    },
+                    width: (w - 4.).max(size),
+                    size,
+                    row,
+                    breaks: *multiline,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether applying would leave the page as it is.
+    fn has_nothing_new(&self, cx: &App) -> bool {
+        self.on_page(cx).is_some() && self.text(cx) == self.before && self.style == self.picked
+    }
+
+    fn restyled(&self, cx: &App) -> bool {
+        self.style != self.picked || self.text(cx).contains('\n')
+    }
+
+    /// Whether text typed on the page is not in the document yet.
+    fn unsaved(&self, cx: &App) -> bool {
+        if self.on_page(cx).is_none() {
+            return false;
+        }
+        let text = self.text(cx);
+        match self.target {
+            Some(Target::Box(_)) => !text.trim().is_empty(),
+            Some(Target::Text { .. }) => text != self.loaded || self.style != self.picked,
+            _ => text != self.loaded,
+        }
+    }
+
     pub(crate) fn has_target(&self) -> bool {
         self.target.is_some()
     }
@@ -269,7 +389,43 @@ impl Draft {
         } else {
             picture.cloned().map(Target::Picture)
         };
+        self.before = text.clone();
         self.load(text, cx);
+        if self.on_page(cx).is_some() {
+            let caret = self.on_window(at);
+            self.inputs
+                .text
+                .update(cx, |input, cx| input.arrive(Some(caret), cx));
+        }
+    }
+
+    /// Type new text at a place where there is nothing to pick.
+    fn start_box(&mut self, [x, y]: [f32; 2], cx: &mut App) {
+        let [w, h] = self.shown.sizes[self.page];
+        self.style.vertical = false;
+        self.style.align = Align::Left;
+        self.picked = self.style.clone();
+        self.bold = false;
+        let size = self.style.size;
+        let x = x.min(w - MARGIN - 2. * size).max(0.);
+        let y = (y + size * LEADING as f32 / 2.).clamp((size * 1.5).min(h), h);
+        self.target = Some(Target::Box([x, y]));
+        self.before.clear();
+        self.load(String::new(), cx);
+        self.inputs
+            .text
+            .update(cx, |input, cx| input.arrive(None, cx));
+    }
+
+    /// Where a point of the page is on the window.
+    fn on_window(&self, [x, y]: [f32; 2]) -> Point<Pixels> {
+        let [w, h] = self.shown.sizes[self.page];
+        let frame = self.frame.get();
+        let scale = f32::from(frame.size.width) / w;
+        gpui::point(
+            frame.left() + px(x * scale),
+            frame.top() + px((h - y) * scale),
+        )
     }
 
     fn pick_line(&mut self, bounds: Area, text: String, cx: &mut App) {
@@ -292,7 +448,12 @@ impl Draft {
             },
             paragraph: false,
         });
+        let line = self.shown.lines.iter().find(|line| line.bounds == bounds);
+        self.before = line.map(|line| line.text.clone()).unwrap_or_default();
         self.load(text, cx);
+        self.inputs
+            .text
+            .update(cx, |input, cx| input.arrive(None, cx));
     }
 
     /// Fill in the text and style of the target.
@@ -306,19 +467,30 @@ impl Draft {
             let vertical = first[1][1] > first[1][0] && text.chars().count() > 1;
             let run = self.shown.runs.iter().find(inside);
             let short = first[1][0].min(first[1][1]);
-            let ink = self
+            let colors = self
                 .editor
                 .as_ref()
-                .and_then(|editor| editor.session().ink(self.page, first).ok());
+                .and_then(|editor| editor.session().ink_and_paper(self.page, first).ok());
+            let [ink, paper] = colors.unwrap_or([[0.; 3], [1.; 3]]);
+            self.paper = paper;
+            self.bold = run.is_some_and(|run| {
+                let name = run.font.to_lowercase();
+                ["bold", "heavy", "w6", "w7", "w8"]
+                    .iter()
+                    .any(|part| name.contains(part))
+            });
             self.style = Style {
                 font: run.map_or(Font::Gothic, |run| Font::like(&run.font)),
                 size: run.map_or(short, |run| run.size),
-                color: ink.unwrap_or_default(),
+                color: ink,
                 align: Align::Left,
                 vertical,
             };
             self.picked = self.style.clone();
+        } else {
+            self.paper = [1.; 3];
         }
+        self.loaded = text.clone();
         self.inputs.text.update(cx, |input, cx| input.set(text, cx));
     }
 
@@ -332,7 +504,10 @@ impl Draft {
             text: text.clone(),
             style: self.style.clone(),
         };
-        let restyled = self.style != self.picked || text.contains('\n');
+        // A line that got too long for the page is set anew on more than one.
+        let split =
+            self.on_page(cx).is_some_and(|at| !at.breaks) && self.inputs.text.read(cx).rows() > 1;
+        let restyled = self.restyled(cx) || split;
         Some(match self.target.as_ref()? {
             Target::Text { areas, .. } if restyled || self.style.vertical => rewrite(areas),
             Target::Text {
@@ -350,6 +525,18 @@ impl Draft {
                 text,
             },
             target @ (Target::Text { .. } | Target::Area(..)) => rewrite(&target.areas()),
+            Target::Box([x, y]) => {
+                let place = self.on_page(cx)?;
+                // The engine may break the lines a little earlier than the screen does.
+                let rows = self.inputs.text.read(cx).rows() + 1;
+                let height = (rows as f32 * place.row).min(*y);
+                Change::AddText {
+                    page,
+                    bounds: [[*x, y - height], [place.width, height]],
+                    text,
+                    style: self.style.clone(),
+                }
+            }
             Target::Field(field) => Change::SetField {
                 name: field.name.clone(),
                 value: FieldValue::Text(text),
@@ -432,21 +619,28 @@ impl Folium {
         let Some(mut editor) = draft.editor.take() else {
             return;
         };
+        let svg = cx.svg_renderer();
+        let decode = move |image: Image| image.to_image_data(svg);
         self.job(
             label,
             cx,
             move || {
                 let result = work(&mut editor);
                 let page = page.min(editor.view().sizes().len() - 1);
-                let shown = Shown::read(&editor, page);
+                let shown = Shown::read(&editor, page, decode);
                 Ok((editor, result, shown, page))
             },
             |app, (editor, result, shown, page), cx| {
                 let Some(draft) = &mut app.draft else { return };
                 draft.editor = Some(editor);
+                let mut next = draft.next.take();
                 match result {
                     Ok(note) => app.notice = note.map(Ok),
-                    Err(err) => app.notice = Some(Err(format!("{err:#}"))),
+                    Err(err) => {
+                        // What was typed stays on the page to be put right.
+                        next = None;
+                        app.notice = Some(Err(format!("{err:#}")));
+                    }
                 }
                 match shown {
                     Ok(shown) => {
@@ -456,16 +650,37 @@ impl Folium {
                             draft.drag = None;
                         }
                         draft.thumbs.resize(shown.sizes.len(), None);
-                        draft.shown = shown;
+                        let old = std::mem::replace(&mut draft.shown, shown);
+                        cx.drop_image(old.image, None);
                         draft.page = page;
                         if changed {
                             app.refresh_thumbs(cx);
                         }
                     }
-                    Err(err) => app.notice = Some(Err(format!("{err:#}"))),
+                    Err(err) => {
+                        next = None;
+                        app.notice = Some(Err(format!("{err:#}")));
+                    }
+                }
+                match next {
+                    Some(Next::Pick(at)) => {
+                        if let Some(draft) = &mut app.draft {
+                            draft.pick(at, cx);
+                        }
+                    }
+                    Some(Next::Act(edit)) => app.edit(edit, cx),
+                    None => (),
                 }
             },
         );
+    }
+
+    /// Put what is typed on the page into the document, then go on with `next`.
+    fn settle(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.draft {
+            draft.next = next;
+        }
+        self.edit(Edit::Apply, cx);
     }
 
     /// Small images of every page follow in the background while editing goes on.
@@ -514,6 +729,8 @@ impl Folium {
         }
         let source = book.document().source.clone();
         let page = self.page;
+        let svg = cx.svg_renderer();
+        let decode = move |image: Image| image.to_image_data(svg);
         self.job(
             "編集の準備中",
             cx,
@@ -529,7 +746,7 @@ impl Folium {
                     ),
                 };
                 let page = page.min(editor.view().sizes().len() - 1);
-                let shown = Shown::read(&editor, page)?;
+                let shown = Shown::read(&editor, page, decode)?;
                 Ok((editor, shown, page, lost))
             },
             |app, (editor, shown, page, lost), cx| {
@@ -556,6 +773,11 @@ impl Folium {
                         }),
                     },
                     target: None,
+                    before: String::new(),
+                    loaded: String::new(),
+                    paper: [1.; 3],
+                    bold: false,
+                    next: None,
                     style: Style::default(),
                     picked: Style::default(),
                     drag: None,
@@ -697,6 +919,28 @@ impl Folium {
         if !matches!(action, Edit::Discard(_)) {
             draft.discarding = false;
         }
+        let action = match (draft.unsaved(cx), action) {
+            (true, Edit::Undo) => Edit::Clear,
+            (true, Edit::Redo) => return,
+            (true, Edit::Mark(_)) => return self.settle(None, cx),
+            (
+                true,
+                Edit::Select(_)
+                | Edit::Move(_)
+                | Edit::Duplicate
+                | Edit::Remove
+                | Edit::Rotate(_)
+                | Edit::Blank
+                | Edit::Insert
+                | Edit::Split(_)
+                | Edit::Export
+                | Edit::Convert(_)
+                | Edit::Check
+                | Edit::Finding(_)
+                | Edit::TextLayer,
+            ) => return self.settle(Some(Next::Act(action)), cx),
+            _ => action,
+        };
         let page = draft.page;
         let count = draft.count();
         let [width, height] = draft.shown.sizes[page];
@@ -876,6 +1120,10 @@ impl Folium {
                 })
             }
             Edit::Rotate(degrees) => Some(Change::Rotate { page, degrees }),
+            Edit::Apply if !draft.unsaved(cx) && draft.has_nothing_new(cx) => {
+                draft.target = None;
+                return;
+            }
             Edit::Apply => {
                 if let (Some(findings), Some(area)) = (&mut draft.findings, area) {
                     findings.retain(|finding| finding.page != page || finding.bounds != area);
@@ -903,6 +1151,10 @@ impl Folium {
                     text: String::new(),
                     style: Style::default(),
                 }),
+                Some(Target::Box(_)) => {
+                    draft.target = None;
+                    None
+                }
                 Some(Target::Field(_)) | None => None,
             },
             Edit::Mark(marking) => {
@@ -1049,7 +1301,14 @@ impl Folium {
         });
     }
 
-    fn press(&mut self, at: Point<Pixels>, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn press(
+        &mut self,
+        at: Point<Pixels>,
+        up: bool,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy.is_some() {
             return;
         }
@@ -1068,6 +1327,10 @@ impl Folium {
         let from = match draft.drag {
             Some((from, _)) => from,
             None if up => return,
+            None if draft.unsaved(cx) => {
+                self.settle(Some(Next::Pick(at)), cx);
+                return;
+            }
             None => {
                 draft.drag = Some((at, at));
                 return;
@@ -1081,7 +1344,9 @@ impl Folium {
         let delta = [at[0] - from[0], at[1] - from[1]];
         if delta[0].abs() < 3. && delta[1].abs() < 3. {
             draft.pick(at, cx);
-            if matches!(draft.target, Some(Target::Text { .. })) {
+            if draft.target.is_none() && clicks == 2 {
+                draft.start_box(at, cx);
+            } else if matches!(draft.target, Some(Target::Text { .. })) {
                 window.focus(&draft.inputs.text.focus_handle(cx));
             }
             return;
@@ -1180,7 +1445,7 @@ impl Folium {
             "export-edit",
             "別名で保存",
             Action::Edit(Edit::Export),
-            draft.shown.can_undo,
+            draft.shown.can_undo || draft.unsaved(cx),
             cx,
         ));
         div().flex().flex_col().flex_1().min_h_0().child(bar).child(
@@ -1289,31 +1554,68 @@ impl Folium {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|app, event: &MouseDownEvent, window, cx| {
-                    app.press(event.position, false, window, cx)
+                    app.press(event.position, false, event.click_count, window, cx)
                 }),
             )
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
                 if event.dragging() && app.draft.as_ref().is_some_and(|d| d.drag.is_some()) {
-                    app.press(event.position, false, window, cx)
+                    app.press(event.position, false, 1, window, cx)
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|app, event: &MouseUpEvent, window, cx| {
-                    app.press(event.position, true, window, cx)
+                    app.press(event.position, true, event.click_count, window, cx)
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|app, event: &MouseUpEvent, window, cx| {
-                    app.press(event.position, true, window, cx)
+                    app.press(event.position, true, event.click_count, window, cx)
                 }),
             );
         let here = draft.findings.iter().flatten();
         for finding in here.filter(|finding| finding.page == draft.page) {
             paper = paper.child(boxed(finding.bounds).bg(rgba(0xffb02040)));
         }
-        for area in draft.target.iter().flat_map(Target::areas) {
+        let typed = draft.on_page(cx);
+        draft.inputs.text.read(cx).wear(typed.as_ref().map(|at| {
+            let plain = matches!(draft.target, Some(Target::Field(_)));
+            let default = Style::default();
+            let style = if plain { &default } else { &draft.style };
+            let [ink, paper] =
+                [style.color, draft.paper].map(|[r, g, b]| Hsla::from(Rgba { r, g, b, a: 1. }));
+            Face {
+                family: style.font.family().map(SharedString::from),
+                bold: draft.bold && !plain,
+                size: px(at.size * scale),
+                row: px(at.row * scale),
+                ink,
+                paper,
+                wrap: matches!(draft.target, Some(Target::Text { .. })) || at.breaks,
+                breaks: at.breaks,
+            }
+        }));
+        if let Some(at) = &typed {
+            let [r, g, b] = draft.paper;
+            let old = matches!(draft.target, Some(Target::Text { .. }));
+            for area in draft.target.iter().flat_map(Target::areas).filter(|_| old) {
+                paper = paper.child(boxed(area).bg(Rgba { r, g, b, a: 1. }));
+            }
+            paper = paper.child(
+                div()
+                    .id("typed")
+                    .absolute()
+                    .left(px(at.left * scale))
+                    .top(px((h - at.top) * scale))
+                    .w(px(at.width * scale))
+                    // The page would take a press here for one beside the text.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(draft.inputs.text.clone()),
+            );
+        }
+        let areas = draft.target.iter().flat_map(Target::areas);
+        for area in areas.filter(|_| typed.is_none()) {
             paper = paper.child(
                 boxed(area)
                     .border_1()
@@ -1428,6 +1730,7 @@ impl Folium {
             }) => "段落".into(),
             Some(Target::Text { .. }) => "文字".into(),
             Some(Target::Area(..)) => "選択した範囲".into(),
+            Some(Target::Box(_)) => "新しい文字".into(),
             Some(Target::Picture(_)) => "画像".into(),
             Some(Target::Note(_)) => "注釈".into(),
             Some(Target::Field(_)) => "入力欄".into(),
@@ -1440,119 +1743,133 @@ impl Folium {
                     el.child(self.tool("close", Action::Edit(Edit::Clear), true, cx))
                 }),
         );
-        content =
-            match &draft.target {
-                Some(Target::Text { .. }) => content
-                    .child(draft.inputs.text.clone())
-                    .child(self.style_controls(draft, cx))
-                    .child(act("apply", "反映", Edit::Apply))
-                    .child(self.choices(
-                        [
-                            mark("ハイライト", Marking::Highlight),
-                            mark("下線", Marking::Underline),
-                            mark("取り消し線", Marking::Strike),
-                            plain("文字を消す", Edit::Delete),
-                        ],
-                        cx,
-                    )),
-                Some(Target::Area(..)) => content
-                    .child(draft.inputs.text.clone())
-                    .child(self.style_controls(draft, cx))
-                    .child(act("rewrite", "範囲の文字を書き換える", Edit::Apply))
-                    .child(self.choices(
-                        [
-                            plain("文字を追加", Edit::AddText),
-                            plain("文字を消す", Edit::Delete),
-                            plain("画像を挿入", Edit::Image),
-                            plain("印影", Edit::Seal),
-                            plain("この範囲に切り抜く", Edit::Crop),
-                        ],
-                        cx,
-                    ))
-                    .child(section("注釈"))
-                    .child(muted("上に入力した文字がコメントになります。"))
-                    .child(self.choices(
-                        [
-                            mark("ハイライト", Marking::Highlight),
-                            mark("下線", Marking::Underline),
-                            mark("取り消し線", Marking::Strike),
-                            mark("付箋", Marking::Note),
-                            mark("囲み", Marking::Frame),
-                            mark("矢印", Marking::Arrow),
-                        ],
-                        cx,
-                    ))
-                    .child(section("図形"))
-                    .child(muted("上で選んだ文字の色で描きます。"))
-                    .child(self.choices(
-                        [
-                            mark("四角", Marking::Rect),
-                            mark("楕円", Marking::Ellipse),
-                            mark("直線", Marking::Line),
-                        ],
-                        cx,
-                    )),
-                Some(Target::Picture(picture)) => {
-                    let content = match &picture.fixed {
-                        Some(reason) => content.child(muted(format!("移動できません。{reason}"))),
-                        None => content
-                            .child(muted("ドラッグで移動します。"))
-                            .child(self.choices(
-                                [
-                                    plain("小さく", Edit::Scale(false)),
-                                    plain("大きく", Edit::Scale(true)),
-                                ],
-                                cx,
-                            )),
-                    };
-                    content.child(self.choices(
-                        [plain("差し替え", Edit::Image), plain("削除", Edit::Delete)],
-                        cx,
-                    ))
-                }
-                Some(Target::Note(note)) => content
-                    .child(if note.text.is_empty() {
-                        muted("コメントはありません。")
-                    } else {
-                        div().child(note.text.clone())
-                    })
-                    .child(self.choices([plain("注釈を削除", Edit::Delete)], cx)),
-                Some(Target::Field(field)) => {
-                    let name = field.label.as_ref().unwrap_or(&field.name).clone();
-                    let content = content.child(muted(name));
-                    match &field.kind {
-                        FieldKind::Text { .. } => content
-                            .child(draft.inputs.text.clone())
-                            .child(act("apply", "反映", Edit::Apply)),
-                        FieldKind::Check => {
-                            let on = !field.value.is_empty() && field.value != "Off";
-                            content.child(self.choices(
-                                [
-                                    ("オン", Edit::Choose(1), on),
-                                    ("オフ", Edit::Choose(0), !on),
-                                ],
-                                cx,
-                            ))
-                        }
-                        FieldKind::Choice { options } => {
-                            content.children(options.iter().enumerate().map(|(i, option)| {
-                                div()
-                                    .id(("option", i))
-                                    .p_2()
-                                    .rounded(px(8.))
-                                    .cursor_pointer()
-                                    .when(*option == field.value, |el| el.bg(rgb(PALE)))
-                                    .hover(|s| s.bg(rgb(HOVER)))
-                                    .child(option.clone())
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.act(Action::Edit(Edit::Choose(i)), cx)
-                                    }))
-                            }))
-                        }
+        let typed = draft.on_page(cx);
+        let input = match &typed {
+            Some(at) => muted(if at.breaks {
+                "紙面でそのまま打てます。ほかの場所を押すと反映し、Esc で元に戻します。"
+            } else {
+                "紙面でそのまま打てます。Enter かほかの場所で反映し、Esc で元に戻します。"
+            }),
+            None => div().child(draft.inputs.text.clone()),
+        };
+        content = match &draft.target {
+            Some(Target::Box(_)) => content
+                .child(input)
+                .child(self.style_controls(draft, cx))
+                .child(act("apply", "反映", Edit::Apply)),
+            Some(Target::Text { .. }) => content
+                .child(input)
+                .child(self.style_controls(draft, cx))
+                .child(act("apply", "反映", Edit::Apply))
+                .child(self.choices(
+                    [
+                        mark("ハイライト", Marking::Highlight),
+                        mark("下線", Marking::Underline),
+                        mark("取り消し線", Marking::Strike),
+                        plain("文字を消す", Edit::Delete),
+                    ],
+                    cx,
+                )),
+            Some(Target::Area(..)) => content
+                .child(draft.inputs.text.clone())
+                .child(self.style_controls(draft, cx))
+                .child(act("rewrite", "範囲の文字を書き換える", Edit::Apply))
+                .child(self.choices(
+                    [
+                        plain("文字を追加", Edit::AddText),
+                        plain("文字を消す", Edit::Delete),
+                        plain("画像を挿入", Edit::Image),
+                        plain("印影", Edit::Seal),
+                        plain("この範囲に切り抜く", Edit::Crop),
+                    ],
+                    cx,
+                ))
+                .child(section("注釈"))
+                .child(muted("上に入力した文字がコメントになります。"))
+                .child(self.choices(
+                    [
+                        mark("ハイライト", Marking::Highlight),
+                        mark("下線", Marking::Underline),
+                        mark("取り消し線", Marking::Strike),
+                        mark("付箋", Marking::Note),
+                        mark("囲み", Marking::Frame),
+                        mark("矢印", Marking::Arrow),
+                    ],
+                    cx,
+                ))
+                .child(section("図形"))
+                .child(muted("上で選んだ文字の色で描きます。"))
+                .child(self.choices(
+                    [
+                        mark("四角", Marking::Rect),
+                        mark("楕円", Marking::Ellipse),
+                        mark("直線", Marking::Line),
+                    ],
+                    cx,
+                )),
+            Some(Target::Picture(picture)) => {
+                let content = match &picture.fixed {
+                    Some(reason) => content.child(muted(format!("移動できません。{reason}"))),
+                    None => content
+                        .child(muted("ドラッグで移動します。"))
+                        .child(self.choices(
+                            [
+                                plain("小さく", Edit::Scale(false)),
+                                plain("大きく", Edit::Scale(true)),
+                            ],
+                            cx,
+                        )),
+                };
+                content.child(self.choices(
+                    [plain("差し替え", Edit::Image), plain("削除", Edit::Delete)],
+                    cx,
+                ))
+            }
+            Some(Target::Note(note)) => content
+                .child(if note.text.is_empty() {
+                    muted("コメントはありません。")
+                } else {
+                    div().child(note.text.clone())
+                })
+                .child(self.choices([plain("注釈を削除", Edit::Delete)], cx)),
+            Some(Target::Field(field)) => {
+                let name = field.label.as_ref().unwrap_or(&field.name).clone();
+                let content = content.child(muted(name));
+                match &field.kind {
+                    FieldKind::Text { .. } => {
+                        content
+                            .child(input)
+                            .child(act("apply", "反映", Edit::Apply))
+                    }
+                    FieldKind::Check => {
+                        let on = !field.value.is_empty() && field.value != "Off";
+                        content.child(self.choices(
+                            [
+                                ("オン", Edit::Choose(1), on),
+                                ("オフ", Edit::Choose(0), !on),
+                            ],
+                            cx,
+                        ))
+                    }
+                    FieldKind::Choice { options } => {
+                        content.children(options.iter().enumerate().map(|(i, option)| {
+                            div()
+                                .id(("option", i))
+                                .p_2()
+                                .rounded(px(8.))
+                                .cursor_pointer()
+                                .when(*option == field.value, |el| el.bg(rgb(PALE)))
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .child(option.clone())
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.act(Action::Edit(Edit::Choose(i)), cx)
+                                }))
+                        }))
                     }
                 }
-                None => self.document_panel(content, draft, cx),
-            };
+            }
+            None => self.document_panel(content, draft, cx),
+        };
         div()
             .id("edit-panel")
             .w(px(320.))
@@ -1591,7 +1908,7 @@ impl Folium {
         ]);
         let mut content = content
             .child(muted(
-                "文字や画像をクリックして編集します。何もない所や表のセルは、ドラッグで囲みます。",
+                "文字や画像をクリックして編集します。何もない所は、ダブルクリックで文字を打てます。範囲や表のセルは、ドラッグで囲みます。",
             ))
             .child(section("ページ"))
             .child(self.choices(pages, cx))

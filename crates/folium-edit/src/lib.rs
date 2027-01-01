@@ -2,8 +2,8 @@
 //! check the result against the original before writing a new file.
 use anyhow::{Context, Result, ensure};
 pub use folium_engine::{
-    Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Format, Ink, Mark, Note, Pdf, Picture,
-    Place, Session, Shape, Style, TextRun, image_size,
+    Align, Blob, Edit, Field, FieldKind, FieldValue, Font, Format, Ink, LEADING, MARGIN, Mark,
+    Note, Pdf, Picture, Place, Session, Shape, Style, TextRun, image_size,
 };
 use folium_pdf::{guarded, persist_new, write_new};
 use serde::{Deserialize, Serialize};

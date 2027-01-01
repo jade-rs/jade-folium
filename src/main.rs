@@ -364,8 +364,16 @@ impl Folium {
             (true, "y") => Edit::Redo,
             (true, "z") => Edit::Undo,
             (true, "enter") => Edit::Apply,
+            (false, "enter")
+                if typing.is_some() && draft.on_page(cx).is_some_and(|t| !t.breaks) =>
+            {
+                Edit::Apply
+            }
             (false, "escape") if typing.is_some() => {
                 window.blur();
+                if draft.on_page(cx).is_some() {
+                    self.act(Action::Edit(Edit::Clear), cx);
+                }
                 return true;
             }
             (false, "escape") if draft.has_target() => Edit::Clear,
