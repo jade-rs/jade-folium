@@ -94,7 +94,7 @@ async function run(job) {
     if (!job.stopped) message = `読み取れませんでした。${error.message}`;
   }
   job.recognizer?.dispose();
-  const done = `${changes.length} ページの文字を読み取りました。読み違いや位置のずれがあるため、原本と見比べてください。`;
+  const done = `${changes.length} ページの文字を読み取りました。読み違いや抜けがあるため、原本と見比べてください。`;
   try {
     if (changes.length) await refresh();
     status([changes.length && done, message].filter(Boolean).join("") || (job.stopped ? "" : "文字は見つかりませんでした"));

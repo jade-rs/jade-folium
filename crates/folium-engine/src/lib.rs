@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use folium_layout::Line;
 use reader_core::{CancelToken, Document, Rect, RenderRequest, TextPage};
 use reader_ops::{
-    edit::{self, Op, PlaceOpts, scan::LayerWord},
+    edit::{self, Op, PlaceOpts},
     pdf::{
         doc::{EditDoc, SaveMode, SaveOptions},
         source::Source,
@@ -20,6 +20,7 @@ mod audit;
 mod detect;
 mod export;
 mod fonts;
+mod layer;
 mod look;
 mod raster;
 mod redact;
@@ -290,8 +291,8 @@ impl Pdf {
         for (page, lines) in pages.iter().enumerate() {
             let Some(lines) = lines else { continue };
             let size = self.sizes[page];
-            let words = lines.iter().map(|line| layer_word(line, size)).collect();
-            doc.apply(Op::AddTextLayer { page, words })?;
+            doc.apply(layer::op(page, lines, size))?;
+            layer::settle(&mut doc, page, lines, size, &self.render(page, SCALE)?)?;
         }
         let bytes = write(&doc)?;
         let saved = Self::open(bytes.clone())?;
@@ -709,22 +710,6 @@ fn emails(text: &TextPage, page: usize, size: [f32; 2]) -> Vec<Hit> {
         }
     }
     hits
-}
-
-/// The box a line is written into, by the corners of its text: top left, top right, bottom
-/// right, bottom left. A column is laid on its side, reading downward, because viewers search
-/// and copy it as one line only if its characters follow a common baseline.
-fn layer_word(line: &Line, size: [f32; 2]) -> LayerWord {
-    let [x0, y0, x1, y1] = to_top(line.bounds, size).map(f64::from);
-    let quad = if is_column(line.bounds) {
-        [[x1, y0], [x1, y1], [x0, y1], [x0, y0]]
-    } else {
-        [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-    };
-    LayerWord {
-        text: line.text.clone(),
-        quad,
-    }
 }
 
 fn image(name: &str, bytes: Vec<u8>) -> edit::picture::ImageData {

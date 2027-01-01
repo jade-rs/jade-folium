@@ -68,7 +68,7 @@ function showAudit({ findings, image_only_pages, undrawn_font_pages }) {
   $("limits").textContent = [
     image_only_pages.length && `${pagesText(image_only_pages)} ページ目は画像だけです。画像の中の文字は検査していません。`,
     undrawn_font_pages.length && `${pagesText(undrawn_font_pages)} ページ目は PDF にフォントが入っていないため、表示されない文字があります。見えない文字の検査はデスクトップ版で行ってください。`,
-    doc.read && "画像から読み取った文字には、読み違い、抜け、位置のずれがあります。候補にない番号や氏名、選んだ範囲からはみ出した文字がないか、ページを見て確かめてください。",
+    doc.read && "画像から読み取った文字には、読み違いや抜けがあります。抜けのある行では、範囲が大きくずれることがあります。候補にない番号や氏名、選んだ範囲からはみ出した文字がないか、ページを見て確かめてください。",
     "ファイルに残る以前の版は検査していません。消し忘れがないことの証明にはなりません。公開前に目視でも確認してください。",
   ].filter(Boolean).join("");
   for (const { kind, page, bounds, text } of findings) {
