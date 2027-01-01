@@ -2,7 +2,7 @@
 use crate::{
     Book,
     layout::{Line, plain_text},
-    pdf::{self, Bounds, Candidate, Hit, Kind, Review},
+    pdf::{self, Audit, Bounds, Candidate, Hit, Kind, Leak, Review},
 };
 use anyhow::Result;
 use std::collections::HashSet;
@@ -10,6 +10,8 @@ use std::collections::HashSet;
 /// Why something is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
+    /// Left in the file under a box or an image.
+    Covered,
     /// Drawn on the page.
     Drawn,
     /// Searched for.
@@ -23,6 +25,7 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Covered => "覆われた文字",
             Self::Drawn => "囲んだ範囲",
             Self::Words => "検索した語",
             Self::Kind(kind) => kind.label(),
@@ -129,12 +132,22 @@ impl Redactions {
                 .collect()
         })
     }
+    /// Select all text that a box or an image covers, adding the marks that are not listed yet.
+    /// Other hidden content is left out: on a scan with a text layer it is the whole document.
+    pub fn select_covered(&mut self, audit: &Audit) {
+        self.select(covered(audit).collect());
+    }
+    /// Whether all covered text is selected.
+    pub fn covers(&self, audit: &Audit) -> bool {
+        let marks = self.marks.iter().enumerate();
+        let chosen: HashSet<_> = marks
+            .filter(|(id, _)| self.selected(*id))
+            .map(|(_, mark)| key(mark))
+            .collect();
+        covered(audit).all(|mark| chosen.contains(&key(&mark)))
+    }
     /// Add marks without selecting them. The same areas are offered only once.
     pub fn add(&mut self, marks: impl IntoIterator<Item = Mark>) -> usize {
-        let key = |m: &Mark| {
-            let bits = m.areas.iter().flatten().flatten().map(|v| v.to_bits());
-            (m.page, bits.collect::<Vec<_>>())
-        };
         let mut seen: HashSet<_> = self.marks.iter().map(key).collect();
         let before = self.marks.len();
         self.marks
@@ -153,6 +166,25 @@ impl Redactions {
             }
         }
     }
+}
+
+fn key(mark: &Mark) -> (usize, Vec<u32>) {
+    let bits = mark.areas.iter().flatten().flatten().map(|v| v.to_bits());
+    (mark.page, bits.collect())
+}
+
+fn covered(audit: &Audit) -> impl Iterator<Item = Mark> {
+    let found = audit.findings.iter();
+    found
+        .filter(|f| f.kind == Leak::CoveredText)
+        .filter_map(|f| {
+            Some(Mark {
+                group: Group::Covered,
+                page: f.page?,
+                text: f.text.clone(),
+                areas: vec![f.bounds?],
+            })
+        })
 }
 
 impl Book {
