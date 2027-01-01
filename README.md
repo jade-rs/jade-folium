@@ -92,7 +92,7 @@ OCR は 1 ページ 5 分、翻訳は推論 1 回 10 分を超えると子プロ
 
 ```sh
 ./web/build.sh
-python3 -m http.server 8765 --bind 127.0.0.1 --directory web/dist
+python3 web/serve.py
 ```
 
 `http://127.0.0.1:8765` を開きます。`web/dist` は静的ファイルだけなので、そのまま配信できます。エンジンは約 12 MB あります。配信サーバーで gzip か Brotli の圧縮を有効にしてください。
@@ -111,7 +111,27 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory web/dist
 FOLIUM_WEB_FONT=/path/to/font.ttf ./web/build.sh
 ```
 
-OCR、翻訳、AI による記載情報と墨消し候補の抽出はありません。[ブラウザで動かす場合の方針](docs/browser-models.md)にまとめました。PDF にフォントが入っていない文字はブラウザ版では描けないため、そのページでは見えない文字の検査を省き、画面に表示します。デスクトップでは `folium audit` が同じ検査を行います。
+### OCR を加える
+
+画像だけのページの文字を、ブラウザの中で読み取れます。読み取った文字は、検索、候補の検出、書き出しに使えます。標準のビルドには含みません。使うには、[ndlocr-lite-rs](https://github.com/bokuweb/ndlocr-lite-rs) のブラウザ用パッケージと v2 のモデルを 1 つのフォルダーにまとめ、ビルド時に指定します。
+
+```sh
+cd /path/to/ndlocr-lite-rs
+npm ci --prefix web
+tools/build_web.sh /path/to/ocr
+python3 tools/fetch_upstream_assets.py /path/to/ocr/models --version v2
+```
+
+```sh
+FOLIUM_WEB_OCR=/path/to/ocr ./web/build.sh
+```
+
+- 配信サーバーで `Cross-Origin-Opener-Policy: same-origin` と `Cross-Origin-Embedder-Policy: require-corp` を付けてください。付いていない場合は、OCR の案内だけが表示されません。`web/serve.py` はこの 2 つを付けます。
+- 利用者は、OCR を初めて使うときに約 171 MB を読み込みます。2 回目以降に再利用されるかは、配信サーバーのキャッシュの設定によります。
+- メモリを約 600 MB 使うため、スマートフォンには表示しません。
+- 読み違い、抜け、位置のずれがあります。墨消しでは、候補にない番号や氏名、範囲からはみ出した文字を必ず目視で確認してください。
+
+翻訳と、AI による記載情報と墨消し候補の抽出はありません。[ブラウザで動かす場合の方針](docs/browser-models.md)にまとめました。PDF にフォントが入っていない文字はブラウザ版では描けないため、そのページでは見えない文字の検査を省き、画面に表示します。デスクトップでは `folium audit` が同じ検査を行います。
 
 ビルドしたエンジンの一連の操作と所要時間は、次のコマンドで確かめます。
 

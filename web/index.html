@@ -58,6 +58,13 @@
       <p class="note">ブラウザは端末のフォントを自動では使えません。TTF、OTF、TTC のファイルを選ぶと、使った文字だけを PDF に入れます。</p>
       <label class="button"><input type="file" id="font-file" accept=".ttf,.otf,.ttc">フォントのファイルを選ぶ</label>
     </section>
+    <section id="ocr" hidden>
+      <h2>画像の文字を読み取る</h2>
+      <p id="ocr-about" class="note"></p>
+      <p class="note">NDLOCR-Lite v2（国立国会図書館）と ndlocr-lite-rs（どちらも CC BY 4.0）を使います。<a href="ocr/models/LICENCE" target="_blank">ライセンス</a></p>
+      <p id="ocr-progress" role="status"></p>
+      <button type="button" id="ocr-start">文字を読み取る</button>
+    </section>
     <button type="button" id="draw" aria-pressed="false">指で囲む</button>
     <div id="redact" role="tabpanel" class="task">
       <section>
