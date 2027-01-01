@@ -88,7 +88,7 @@ const FAMILIES: [&[&str]; 2] = [
 ];
 
 impl Font {
-    fn spec(&self) -> Result<FontSpec> {
+    pub(crate) fn spec(&self) -> Result<FontSpec> {
         let families = match self {
             Self::File(Blob(bytes)) => return Ok(FontSpec::embedded(bytes.clone(), 0)),
             Self::Family(name) => {

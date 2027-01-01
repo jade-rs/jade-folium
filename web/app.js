@@ -326,7 +326,7 @@ async function save(images) {
   $("save").disabled = $("images").disabled = true;
   status("墨消しした PDF を作り、検査しています");
   try {
-    const { pdf, report } = await call("redact", { areas, images });
+    const { pdf, report } = await call("redact", { areas, images, fill: $("fill").value });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
     link.download = `${name.replace(/\.pdf$/i, "")}-墨消し.pdf`;
@@ -344,6 +344,7 @@ async function save(images) {
   }
   countAreas();
 }
+$("fill").onchange = () => { $("pages").dataset.fill = $("fill").value; };
 $("save").onclick = () => save(false);
 $("images").onclick = () => save(true);
 

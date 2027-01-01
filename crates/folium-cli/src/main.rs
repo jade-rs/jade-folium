@@ -4,7 +4,7 @@ use folium::{
     batch::{Outcome, Task},
     compare,
     files::process_file,
-    pdf::{self, Document, Hit, Kind},
+    pdf::{self, Document, Fill, Hit, Kind, Look},
 };
 use folium_edit::{Edit, Editor, Format};
 use serde::Deserialize;
@@ -85,6 +85,10 @@ struct Rules {
     areas: Vec<Hit>,
     /// Turn every page into an image.
     images: bool,
+    /// `black`, `gray` or `white`.
+    fill: Fill,
+    /// Written into the boxes, such as the reason.
+    label: String,
 }
 
 /// Remove everything the rules select or write nothing.
@@ -121,7 +125,11 @@ fn redact(rules: &Path, input: &Path, output: &Path) -> Result<Value> {
             }
         }
     }
-    let report = pdf::save_with_report(&document.source, output, &hits, rules.images)?;
+    let look = Look {
+        fill: rules.fill,
+        label: rules.label,
+    };
+    let report = pdf::save_with_report(&document.source, output, &hits, rules.images, &look)?;
     let mut result = report.to_json();
     result["status"] = json!("redacted");
     Ok(result)

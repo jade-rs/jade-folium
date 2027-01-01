@@ -60,7 +60,13 @@ fn receipt_matches_the_export_without_source_text() -> anyhow::Result<()> {
     );
     let doc = Document::open(&input)?;
     let out = dir.path().join("out.pdf");
-    let report = folium::pdf::save_with_report(&doc.source, &out, &doc.index.hits[1..], false)?;
+    let report = folium::pdf::save_with_report(
+        &doc.source,
+        &out,
+        &doc.index.hits[1..],
+        false,
+        &Default::default(),
+    )?;
     let path = dir.path().join("receipt.json");
     report.save(&path)?;
     assert!(report.save(&path).is_err());

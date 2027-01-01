@@ -106,7 +106,7 @@ fn covered_text_can_be_chosen_at_once_and_is_gone_from_the_copy() -> anyhow::Res
     }
     let source = &book.document().source;
     let hits = review.export().unwrap();
-    let report = save_with_report(source, &output, &hits, false)?;
+    let report = save_with_report(source, &output, &hits, false, &Default::default())?;
     assert!(report.keeps_text(), "{:?}", report.reason());
     let copy = Book::open(&output)?;
     assert!(copy.find("Hanako").is_empty());
@@ -117,7 +117,7 @@ fn covered_text_can_be_chosen_at_once_and_is_gone_from_the_copy() -> anyhow::Res
     assert_eq!(report.unseen(), [0]);
 
     let images = dir.path().join("images.pdf");
-    save_with_report(source, &images, &hits, true)?;
+    save_with_report(source, &images, &hits, true, &Default::default())?;
     assert!(audit_of(&images)?.is_empty());
     Ok(())
 }

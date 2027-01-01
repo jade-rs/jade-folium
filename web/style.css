@@ -82,6 +82,8 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .leak { border: 2px solid #c8401a; background: #c8401a29; pointer-events: none; transition: background-color .2s; }
 .leak.current { background: #c8401a70; }
 .area { border: 0; background: #000; }
+[data-fill=gray] .area { background: #c8c8c8; }
+[data-fill=white] .area { background: #fff; outline: 1px dashed #888; }
 .area:active:not(:disabled) { transform: none; }
 @media (hover: hover) { .area:hover { background: #000b; } }
 

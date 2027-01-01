@@ -3,7 +3,8 @@ use anyhow::{Context, Result, anyhow, ensure};
 mod review;
 use folium_engine::Pdf;
 pub use folium_engine::{
-    Audit, Bounds, Candidate, Finding, Hit, Index, Kind, Leak, Method, fold, kinds_in, same_sizes,
+    Audit, Bounds, Candidate, Fill, Finding, Hit, Index, Kind, Leak, Look, Method, fold, kinds_in,
+    same_sizes,
 };
 use folium_layout::Line;
 pub use review::Review;
@@ -147,7 +148,7 @@ pub struct Inspection {
 
 /// Remove what is in the selected rectangles, and inspect the result before writing a new file.
 pub fn save_masks(bytes: &[u8], path: &Path, hits: &[Hit]) -> Result<Inspection> {
-    Ok(save_with_report(bytes, path, hits, false)?.inspection)
+    Ok(save_with_report(bytes, path, hits, false, &Look::default())?.inspection)
 }
 
 /// Receipt for a successfully inspected export. It holds the output's digest, counts and page
@@ -161,6 +162,9 @@ pub struct RemovalReport {
     reason: Option<String>,
     elsewhere: Vec<usize>,
     unseen: Vec<usize>,
+    fill: Fill,
+    /// How many boxes hold the label, if one was asked for.
+    labels: Option<usize>,
 }
 
 impl RemovalReport {
@@ -171,6 +175,12 @@ impl RemovalReport {
     /// Whether the text around the areas can still be searched and copied.
     pub fn keeps_text(&self) -> bool {
         self.method == Method::Removed
+    }
+
+    /// How many boxes are too small for the label.
+    pub fn unlabeled(&self) -> usize {
+        let masks = self.inspection.masks;
+        self.labels.map_or(0, |labels| masks.saturating_sub(labels))
     }
 
     /// Why the pages became images although that was not asked for.
@@ -200,14 +210,16 @@ impl RemovalReport {
             "pages": self.inspection.pages,
             "masks": self.inspection.masks,
             "masks_by_page": self.masks_by_page,
+            "fill": self.fill,
+            "labels": self.labels,
             "checks": {
                 "page_dimensions_preserved": true,
-                "selected_regions_without_text": true,
+                "selected_regions_without_original_text": true,
                 "selected_regions_without_annotations": true,
-                "selected_regions_black": true,
+                "selected_regions_filled": true,
                 "properties_and_attachments_removed": true,
                 "unselected_text_preserved": self.keeps_text(),
-                "text_layer_absent": !self.keeps_text()
+                "text_layer_absent": !self.keeps_text() && self.labels.unwrap_or(0) == 0
             },
             "pages_with_removed_words_elsewhere": from_one(&self.elsewhere),
             "pages_with_unseen_text": from_one(&self.unseen),
@@ -227,14 +239,10 @@ pub fn save_with_report(
     path: &Path,
     hits: &[Hit],
     as_images: bool,
+    look: &Look,
 ) -> Result<RemovalReport> {
     let (pages, done) = run(bytes, |pdf| {
-        let done = if as_images {
-            pdf.redact_as_images(hits)
-        } else {
-            pdf.redact(hits)
-        };
-        Ok((pdf.sizes().len(), done?))
+        Ok((pdf.sizes().len(), pdf.redact_with(hits, as_images, look)?))
     })?;
     let mut masks_by_page = vec![0; pages];
     for hit in hits {
@@ -257,10 +265,12 @@ pub fn save_with_report(
         reason: done.reason,
         elsewhere: done.elsewhere,
         unseen,
+        fill: look.fill,
+        labels: (!look.label.trim().is_empty()).then_some(done.labels),
     })
 }
 
-/// Check that every supplied mask is black and holds no text and no annotation.
+/// Check that every supplied mask is black and holds no text, not even a label, and no annotation.
 /// This cannot detect missed regions or prove that arbitrary input lacks hidden objects.
 pub fn inspect_masks(output: &[u8], hits: &[Hit]) -> Result<Inspection> {
     let pages = run(output, |pdf| {

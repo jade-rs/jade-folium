@@ -438,7 +438,16 @@ impl Folium {
                 continue;
             }
             for (part, &bounds) in mark.areas.iter().enumerate() {
-                let mask = place(bounds).bg(if checked { rgb(0) } else { rgba(0xffb02061) });
+                let mask = place(bounds)
+                    .bg(if checked {
+                        let [r, g, b] = self.look.fill.rgb();
+                        rgb(u32::from_be_bytes([0, r, g, b]))
+                    } else {
+                        rgba(0xffb02061)
+                    })
+                    .when(checked && self.look.fill == Fill::White, |el| {
+                        el.border_1().border_color(rgb(EDGE))
+                    });
                 paper = paper.child(if choosing {
                     mask.id(ElementId::NamedInteger(
                         format!("mask-{part}").into(),
@@ -1065,7 +1074,7 @@ impl Folium {
                         row().justify_between().child(heading("墨消し候補"))
                             .child(muted(format!("{} 件", self.review.marks().len()))),
                     )
-                    .child(muted("紙面をドラッグすると範囲を追加できます。黄色は候補、黒は消す場所です。画像のページは先に OCR が必要です。").mb_1());
+                    .child(muted("紙面をドラッグすると範囲を追加できます。黄色は候補、塗りつぶしは消す場所です。画像のページは先に OCR が必要です。").mb_1());
                 if let Some(id) = self.chosen {
                     content = content.child(
                         self.secondary("everywhere", "", Action::Everywhere(id), true, cx)
@@ -1158,6 +1167,32 @@ impl Folium {
                     )
                     .mt_3(),
                 );
+                let fills = [("黒", Fill::Black), ("灰", Fill::Gray), ("白", Fill::White)];
+                let fills = labeled(
+                    "塗りの色",
+                    fills.into_iter().fold(segments(), |el, (name, fill)| {
+                        el.child(self.segment(
+                            name,
+                            name,
+                            Action::Fill(fill),
+                            self.look.fill == fill,
+                            cx,
+                        ))
+                    }),
+                );
+                let labels = [("なし", ""), ("非開示", "非開示"), ("個人情報", "個人情報")];
+                let labels = labeled(
+                    "範囲に入れる文字",
+                    labels.into_iter().fold(segments(), |el, (name, label)| {
+                        el.child(self.segment(
+                            name,
+                            name,
+                            Action::Label(label),
+                            self.look.label == label,
+                            cx,
+                        ))
+                    }),
+                );
                 let save = self
                     .primary("save", "", Action::Save, n > 0 && self.image.is_some(), cx)
                     .child(icon("save").text_color(white()))
@@ -1172,6 +1207,7 @@ impl Folium {
                             format!("{n} か所を選択中")
                         }))
                         .child(muted(warning))
+                        .when(n > 0, |el| el.child(fills).child(labels))
                         .child(save)
                         .child(self.control(
                             "save-images",

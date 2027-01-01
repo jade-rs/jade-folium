@@ -53,9 +53,9 @@ pub fn fill(image: &mut Bitmap, bounds: Bounds, size: [f32; 2], [r, g, b]: [u8; 
     }
 }
 
-/// Whether the area is black. The pixels along its edge can mix with the paper around it, because
-/// the edge of an area need not fall between two pixels.
-pub fn all_black(image: &Bitmap, bounds: Bounds, size: [f32; 2]) -> bool {
+/// Whether the area has this color. The pixels along its edge can mix with the paper around it,
+/// because the edge of an area need not fall between two pixels.
+pub fn filled(image: &Bitmap, bounds: Bounds, size: [f32; 2], color: [u8; 3]) -> bool {
     let [left, top, right, bottom] = pixels(image, bounds, size);
     let inner = |from: usize, to: usize| {
         if to > from + 2 {
@@ -78,7 +78,7 @@ pub fn all_black(image: &Bitmap, bounds: Bounds, size: [f32; 2]) -> bool {
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .all(|p| p[..3].iter().all(|&v| v <= 8))
+                    .all(|p| p.iter().zip(color).all(|(v, c)| v.abs_diff(c) <= 8))
             })
 }
 
