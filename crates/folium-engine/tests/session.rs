@@ -811,3 +811,10 @@ fn a_line_too_long_for_the_page_goes_on_below() {
     }
     assert_eq!(text(&s, 0).replace('\n', ""), words.repeat(2));
 }
+
+#[test]
+fn only_a_font_with_japanese_letters_can_be_supplied() {
+    for file in [b"not a font".to_vec(), blank()] {
+        assert!(Font::supply(file.into()).is_err());
+    }
+}
