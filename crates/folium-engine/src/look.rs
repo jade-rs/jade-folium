@@ -57,6 +57,17 @@ fn sorted(text: &str) -> Vec<char> {
     chars
 }
 
+/// The size of a label with so many characters, which are `width` ems wide next to each other.
+fn fit([w, h]: [f64; 2], count: usize, width: f64) -> Option<(f64, bool)> {
+    let column = h >= 2.5 * w;
+    let size = if column {
+        (0.8 * w).min((h - 2.) / count as f64)
+    } else {
+        (0.75 * h).min((w - 2.) / width)
+    };
+    (size >= SMALLEST).then_some((size.min(LARGEST), column))
+}
+
 impl Look {
     pub(crate) fn check(&self) -> Result<()> {
         ensure!(
@@ -64,6 +75,15 @@ impl Look {
             "理由の文字は 1 行、{MAX_LABEL} 文字以内で指定してください"
         );
         Ok(())
+    }
+
+    /// How a label of square characters is written into a box of this width and height: its size,
+    /// and whether it runs downward. `None` if the box has no room for it.
+    pub fn letters(&self, [w, h]: [f32; 2]) -> Option<(f32, bool)> {
+        let label = self.label.trim();
+        let count = label.chars().count();
+        let (size, column) = fit([w, h].map(f64::from), count, count as f64)?;
+        (count > 0).then_some((size as f32, column))
     }
 }
 
@@ -91,16 +111,9 @@ impl Pdf {
             if taken.iter().any(|other| !other.intersect(&area).is_empty()) {
                 continue;
             }
-            let column = h >= 2.5 * w;
-            let size = if column {
-                (0.8 * w).min((h - 2.) / label.chars().count() as f64)
-            } else {
-                (0.75 * h).min((w - 2.) / width)
-            };
-            if size < SMALLEST {
+            let Some((size, column)) = fit([w, h], label.chars().count(), width) else {
                 continue;
-            }
-            let size = size.min(LARGEST);
+            };
             let middle = [(x0 + x1) / 2., (y0 + y1) / 2.];
             let ops = if column {
                 let long = size * label.chars().count() as f64;

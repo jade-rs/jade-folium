@@ -889,8 +889,6 @@ fn recognized_characters_lie_on_their_picture() {
         "支払う",
         "2026年4月1日",
         "2027年3月31日",
-        "連絡先",
-        "sample@example.com",
         "143,000円",
         "13,000円",
         "見本銀行",
@@ -914,13 +912,14 @@ fn recognized_characters_lie_on_their_picture() {
             .map(|line| line.replace("03-0000-0000", "03-000-0000"))
             .collect::<Vec<_>>()
     );
-    // The digit that was not read belongs to the number around it.
+    // The line with a digit that was not read is covered as a whole.
     let number = scan.view().find("03-000-0000").unwrap()[0].areas[0];
     let real = source.view().find("03-0000-0000").unwrap()[0].areas[0];
     let ends = |[[x, _], [w, _]]: [[f32; 2]; 2]| (x, x + w);
     let ((from, to), (start, end)) = (ends(number), ends(real));
     assert!(from < start + 2. && to > end - 2., "{number:?} {real:?}");
-    assert!(from > start - 8. && to < end + 8., "{number:?} {real:?}");
+    let first = source.view().find("連絡先").unwrap()[0].areas[0];
+    assert!(from < ends(first).0 + 2., "{number:?} {first:?}");
 }
 
 #[test]
@@ -943,9 +942,78 @@ fn recognized_characters_of_a_column_lie_on_their_picture() {
     for words in ["秘密", "第三者", "漏えい"] {
         assert_on_picture(&source, &scan, words);
     }
-    // One character that was not read does not move the others.
+    // With a character that was not read, the whole column is covered.
     let scan = scanned(&source, &[("一切の", "一の")]);
-    for words in ["秘密", "第三者", "漏えい"] {
-        assert_on_picture(&source, &scan, words);
+    let area = |s: &Session, words: &str| s.view().find(words).unwrap()[0].areas[0];
+    let ([[_, y], [_, h]], all) = (area(&scan, "秘密"), area(&source, "甲は"));
+    assert!(y + h > all[0][1] + all[1][1] - 2. && y < area(&source, "ならない")[0][1] + 2.);
+}
+
+#[test]
+fn a_line_with_unread_characters_is_covered_whole() {
+    let mut source = Session::open(blank()).unwrap();
+    for (i, line) in [
+        "口座番号　0123456　名義　見本太郎",
+        "委託料は、月額120,000円（消費税別）とし、翌月末日までに支払う。",
+        "連絡先　03-0000-0000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        add(
+            &mut source,
+            0,
+            60.,
+            700. - 40. * i as f32,
+            480.,
+            line,
+            Align::Left,
+        );
     }
+    let scan = scanned(&source, &[("123", ""), ("消費税別", "")]);
+    let side = |s: &Session, words: &str| {
+        let found = s.view().find(words).unwrap();
+        assert_eq!(found.len(), 1, "{words}: {}", text(s, 0));
+        let [[x, _], [w, _]] = found[0].areas[0];
+        [x, x + w]
+    };
+    for (words, first, last) in [
+        ("0456", "口座番号", "見本太郎"),
+        ("支払う", "委託料", "支払う"),
+    ] {
+        let [from, to] = side(&scan, words);
+        let (start, end) = (side(&source, first)[0], side(&source, last)[1]);
+        assert!(
+            from < start + 2. && to > end - 3.5,
+            "{words} {from} {to} {start} {end}"
+        );
+    }
+    // With more characters missing, the line falls apart into pieces.
+    let torn = scanned(&source, &[("012", "")]);
+    for words in ["3456", "口座番号"] {
+        let [from, to] = side(&torn, words);
+        let (start, end) = (side(&source, "口座番号")[0], side(&source, "見本太郎")[1]);
+        assert!(
+            from < start + 2. && to > end - 3.5,
+            "{words} {from} {to} {start} {end}"
+        );
+    }
+    // A line that was read in full keeps its words apart.
+    let [from, _] = side(&scan, "03-0000-0000");
+    assert!(from > side(&source, "連絡先")[1]);
+    // The suggestions are covered in the same way, and the numbers leave the picture.
+    let hits: Vec<Hit> = scan
+        .view()
+        .find("0456")
+        .unwrap()
+        .into_iter()
+        .map(|found| Hit {
+            page: 0,
+            text: String::new(),
+            bounds: found.areas[0],
+        })
+        .collect();
+    let done = scan.view().redact(&hits).unwrap();
+    let saved = Pdf::open(done.bytes).unwrap();
+    assert!(!saved.index().unwrap().texts[0].contains("口座番号"));
 }

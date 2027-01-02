@@ -447,7 +447,27 @@ impl Folium {
                     })
                     .when(checked && self.look.fill == Fill::White, |el| {
                         el.border_1().border_color(rgb(EDGE))
-                    });
+                    })
+                    .when_some(
+                        self.look.letters(bounds[1]).filter(|_| checked),
+                        |el, (size, column)| {
+                            let black = self.look.fill == Fill::Black;
+                            let label = el
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(size * scale))
+                                .line_height(px(size * scale))
+                                .text_color(if black { white() } else { gpui::black() });
+                            if column {
+                                let letters = self.look.label.chars();
+                                let letters = letters.map(|c| div().child(c.to_string()));
+                                label.flex_col().children(letters)
+                            } else {
+                                label.whitespace_nowrap().child(self.look.label.clone())
+                            }
+                        },
+                    );
                 paper = paper.child(if choosing {
                     mask.id(ElementId::NamedInteger(
                         format!("mask-{part}").into(),

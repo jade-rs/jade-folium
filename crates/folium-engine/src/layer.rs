@@ -3,10 +3,10 @@
 //! A recognizer tells where a line is, not where its characters are, and leaves out spaces. Spread
 //! evenly over the line, they end up beside their pictures, and a redaction of some of them
 //! covers the wrong ones. So the line is divided where the picture has gaps.
-use crate::{fonts, is_column, raster, to_top};
+use crate::{Bounds, fonts, is_column, raster, to_top};
 use anyhow::{Context, Result};
 use folium_layout::Line;
-use reader_core::Bitmap;
+use reader_core::{Bitmap, Rect};
 use reader_ops::{
     edit::{
         Op,
@@ -95,7 +95,7 @@ pub fn settle(
             let column = is_column(line.bounds);
             let ink = raster::ink_along(image, line.bounds, size, column);
             let shapes: Vec<Shape> = line.text.chars().map(|c| Shape::of(c, column)).collect();
-            let spans = divide(&ink, &shapes, cross(image, line, size, column));
+            let spans = divide(&ink, &shapes, cross(image, line.bounds, size, column));
             out.push(block.swap_remove(0));
             word.write(&spans, &mut out);
         } else {
@@ -106,9 +106,104 @@ pub fn settle(
     Ok(())
 }
 
+/// Whether a page has text that is not drawn, as a recognizer leaves it.
+pub fn is_on(doc: &EditDoc, page: usize) -> bool {
+    let contents = doc
+        .page(page)
+        .ok()
+        .and_then(|at| doc.get_dict(at)?.get(b"Contents").cloned());
+    let parts = match contents {
+        Some(Obj::Ref(at)) => match doc.get(at) {
+            Some(Obj::Array(parts)) => parts,
+            _ => vec![Obj::Ref(at)],
+        },
+        Some(Obj::Array(parts)) => parts,
+        _ => Vec::new(),
+    };
+    parts.iter().any(|part| {
+        let Obj::Ref(at) = part else { return false };
+        fonts::decoded(doc, *at).is_some_and(|content| {
+            content::parse(&content)
+                .iter()
+                .any(|op| op.operator == "Tr" && matches!(op.operands[..], [Obj::Int(3)]))
+        })
+    })
+}
+
+/// Whether something wider than a ruled line is drawn in this gap between the characters of a line.
+pub fn is_written(image: &Bitmap, size: [f32; 2], gap: Rect, column: bool) -> bool {
+    let Some(area) = crate::clip(gap, size) else {
+        return false;
+    };
+    let ink = raster::ink_along(image, crate::from_top(area, size), size, column);
+    let em = if column {
+        area[2] - area[0]
+    } else {
+        area[3] - area[1]
+    } * crate::SCALE;
+    ink.iter().filter(|ink| **ink > FAINT).count() as f32 > 0.25 * em
+}
+
+/// Whether these characters of one line are too large for their places on the picture, as they are
+/// when some between them were not read. The others are then drawn apart, and none of them can be
+/// trusted to lie on its own picture.
+pub fn has_unread(image: &Bitmap, size: [f32; 2], chars: &[(char, Rect)]) -> bool {
+    // In ems. Tried on lines with known gaps: see `a_line_with_unread_characters_is_covered_whole`.
+    const WIDER: f32 = 0.2;
+    // Of the height of the line.
+    const TALLER: f32 = 1.1;
+    let Some(all) = chars.iter().map(|c| c.1).reduce(|a, b| a.union(&b)) else {
+        return false;
+    };
+    let Some(area) = crate::clip(all, size) else {
+        return false;
+    };
+    let bounds = crate::from_top(area, size);
+    let column = is_column(bounds);
+    let ink = raster::ink_along(image, bounds, size, column);
+    let sides = |r: &Rect| if column { [r.y0, r.y1] } else { [r.x0, r.x1] };
+    let [begin, end] = if column {
+        [area[1], area[3]]
+    } else {
+        [area[0], area[2]]
+    };
+    let scale = ink.len() as f32 / (end - begin);
+    let widths: Vec<(f32, f32)> = chars
+        .iter()
+        .map(|(c, place)| {
+            let [from, to] = sides(place).map(|v| ((v - begin) * scale).round().max(0.) as usize);
+            let to = to.min(ink.len());
+            let mut drawn = (from..to).filter(|&x| ink[x] > FAINT);
+            let first = drawn.next();
+            let drawn = first.map_or(0, |first| drawn.last().unwrap_or(first) + 1 - first);
+            (drawn as f32, Shape::of(*c, column).width)
+        })
+        .collect();
+    let type_size = |least: f32| {
+        let mut ems: Vec<f32> = widths
+            .iter()
+            .filter(|(_, usual)| *usual >= least)
+            .map(|(drawn, usual)| drawn / usual)
+            .collect();
+        ems.sort_by(f32::total_cmp);
+        // Many characters are drawn smaller than their type, such as kana, and few larger.
+        (
+            ems.len(),
+            ems.get(ems.len() * 65 / 100).copied().unwrap_or(0.),
+        )
+    };
+    // The widths of square characters are the same in every font.
+    let (squares, em) = type_size(1.);
+    let em = if squares < 3 { type_size(0.).1 } else { em };
+    em > TALLER * cross(image, bounds, size, column)
+        || widths
+            .iter()
+            .any(|(drawn, usual)| drawn / em - usual > WIDER)
+}
+
 /// The height of the line, or the width of the column, in pixels.
-fn cross(image: &Bitmap, line: &Line, size: [f32; 2], column: bool) -> f32 {
-    let [_, [w, h]] = line.bounds;
+fn cross(image: &Bitmap, bounds: Bounds, size: [f32; 2], column: bool) -> f32 {
+    let [_, [w, h]] = bounds;
     if column {
         w * image.width as f32 / size[0]
     } else {

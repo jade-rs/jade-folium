@@ -4,13 +4,18 @@
 //! browser. They miss names without a label, a title or a familiar surname near them, so the
 //! result is a list for a person to check.
 use crate::{
-    Bounds, Cell, Pdf, cells, clip, drawn_columns, follows, from_top, is_column, is_japanese,
+    Bounds, Cell, Pdf, SCALE, cells, clip, drawn_columns, follows, from_top, is_column,
+    is_japanese, layer, to_top,
 };
 use anyhow::{Result, ensure};
-use reader_core::{Rect, TextPage};
+use reader_core::{Bitmap, Rect, TextPage};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, ops::Range, sync::LazyLock};
+use std::{
+    collections::{BTreeSet, HashMap, hash_map::Entry},
+    ops::Range,
+    sync::LazyLock,
+};
 use unicode_normalization::{UnicodeNormalization, char::compose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
@@ -102,6 +107,7 @@ impl Pdf {
                 out.push(flow.candidate(Some(kind), page, range));
             }
         }
+        self.cover_unread(&flows, out.iter_mut())?;
         Ok(out)
     }
 
@@ -113,7 +119,7 @@ impl Pdf {
     /// `find` for several words, reading the pages once.
     pub fn find_each(&self, words: &[String]) -> Result<Vec<Vec<Candidate>>> {
         let flows = self.flows()?;
-        words
+        let mut out = words
             .iter()
             .map(|words| {
                 let words = fold(words);
@@ -128,7 +134,44 @@ impl Pdf {
                 }
                 Ok(out)
             })
-            .collect()
+            .collect::<Result<Vec<Vec<Candidate>>>>()?;
+        self.cover_unread(&flows, out.iter_mut().flatten())?;
+        Ok(out)
+    }
+
+    /// Where a recognizer has not read all of a line, the places of the others in it are off.
+    /// Only the whole line is then sure to cover a word of it.
+    fn cover_unread<'a>(
+        &self,
+        flows: &[Flow],
+        found: impl Iterator<Item = &'a mut Candidate>,
+    ) -> Result<()> {
+        let doc = self.edit()?;
+        let mut lines: HashMap<usize, Vec<Rect>> = HashMap::new();
+        for candidate in found {
+            let page = candidate.page;
+            let lines = match lines.entry(page) {
+                Entry::Occupied(lines) => lines.into_mut(),
+                Entry::Vacant(lines) => lines.insert(if layer::is_on(&doc, page) {
+                    flows[page].unread(&self.render(page, SCALE)?)
+                } else {
+                    Vec::new()
+                }),
+            };
+            let size = self.sizes[page];
+            for area in &mut candidate.areas {
+                let [x0, y0, x1, y1] = to_top(*area, size);
+                let middle = [(x0 + x1) / 2., (y0 + y1) / 2.];
+                let inside = |line: &&Rect| {
+                    (line.x0..=line.x1).contains(&middle[0])
+                        && (line.y0..=line.y1).contains(&middle[1])
+                };
+                if let Some(line) = lines.iter().find(inside).and_then(|line| clip(*line, size)) {
+                    *area = from_top(line, size);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn flows(&self) -> Result<Vec<Flow>> {
@@ -193,7 +236,9 @@ struct Flow {
     text: String,
     /// Where each character came from: its byte offset, its cell, and its character on the page.
     from: Vec<(usize, usize, usize)>,
-    boxes: Vec<reader_core::Rect>,
+    chars: Vec<(char, Rect)>,
+    /// The characters of each cell.
+    cells: Vec<Vec<usize>>,
     /// Line breaks with the next line close by, where a word can go on.
     close: BTreeSet<usize>,
     size: [f32; 2],
@@ -233,7 +278,8 @@ impl Flow {
             text,
             from,
             close,
-            boxes: page.chars.iter().map(|c| c.quad.bbox()).collect(),
+            chars: page.chars.iter().map(|c| (c.c, c.quad.bbox())).collect(),
+            cells: cells.into_iter().map(|cell| cell.chars).collect(),
             size,
         }
     }
@@ -246,7 +292,7 @@ impl Flow {
         let end = self.from.partition_point(|f| f.0 < range.end);
         let mut areas: Vec<(usize, Rect)> = Vec::new();
         for &(_, cell, i) in &self.from[begin..end] {
-            let area = self.boxes[i];
+            let area = self.chars[i].1;
             match areas.last_mut() {
                 Some((at, all)) if *at == cell => *all = all.union(&area),
                 _ => areas.push((cell, area)),
@@ -261,6 +307,76 @@ impl Flow {
                 .filter_map(|(_, area)| Some(from_top(clip(area, self.size)?, self.size)))
                 .collect(),
         }
+    }
+
+    /// The lines of which not every character was read. Characters that are missing can leave a gap
+    /// at which the line falls apart, so its pieces are judged and covered together.
+    fn unread(&self, image: &Bitmap) -> Vec<Rect> {
+        // In ems: wider than the spaces in a line, and than the gap of a few characters.
+        const APART: f32 = 4.;
+        struct Line {
+            column: bool,
+            area: Rect,
+            chars: Vec<(char, Rect)>,
+            gaps: Vec<Rect>,
+        }
+        let mut pieces: Vec<Line> = (self.cells.iter())
+            .filter_map(|cell| {
+                let chars = cell.iter().map(|&i| self.chars[i]);
+                let chars: Vec<_> = chars.filter(|c| !c.0.is_whitespace()).collect();
+                let area = chars.iter().map(|c| c.1).reduce(|a, b| a.union(&b))?;
+                Some(Line {
+                    column: is_column(from_top(clip(area, self.size)?, self.size)),
+                    area,
+                    chars,
+                    gaps: Vec::new(),
+                })
+            })
+            .collect();
+        pieces.sort_by(|a, b| {
+            let start = |l: &Line| if l.column { l.area.y0 } else { l.area.x0 };
+            start(a).total_cmp(&start(b))
+        });
+        // From and to along the line, then across it.
+        let sides = |column: bool, r: &Rect| {
+            if column {
+                [r.y0, r.y1, r.x0, r.x1]
+            } else {
+                [r.x0, r.x1, r.y0, r.y1]
+            }
+        };
+        let mut lines: Vec<Line> = Vec::new();
+        for piece in pieces {
+            let [from, _, low, high] = sides(piece.column, &piece.area);
+            let before = lines.iter_mut().rev().find(|line| {
+                let [_, to, top, bottom] = sides(line.column, &line.area);
+                let em = (bottom - top).min(high - low);
+                line.column == piece.column
+                    && bottom.min(high) - top.max(low) >= 0.5 * em
+                    && from - to <= APART * em
+            });
+            let Some(line) = before else {
+                lines.push(piece);
+                continue;
+            };
+            let [_, to, top, bottom] = sides(line.column, &line.area);
+            if from > to {
+                let (top, bottom) = (top.max(low), bottom.min(high));
+                line.gaps.push(if piece.column {
+                    Rect::new(top, to, bottom, from)
+                } else {
+                    Rect::new(to, top, from, bottom)
+                });
+            }
+            line.area = line.area.union(&piece.area);
+            line.chars.extend(piece.chars);
+        }
+        lines.retain(|line| {
+            layer::has_unread(image, self.size, &line.chars)
+                || (line.gaps.iter())
+                    .any(|gap| layer::is_written(image, self.size, *gap, line.column))
+        });
+        lines.into_iter().map(|line| line.area).collect()
     }
 
     /// Places of already folded words.
